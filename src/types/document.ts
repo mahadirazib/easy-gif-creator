@@ -72,7 +72,8 @@ export type KeyProp =
   | 'stroke'
   | 'strokeWidth'
   | 'color'
-  | 'strokeColor';
+  | 'strokeColor'
+  | 'gradientAngle';
 
 export interface Keyframe {
   id: string;
@@ -84,6 +85,27 @@ export interface Keyframe {
 }
 
 export type KeyframeTracks = Partial<Record<KeyProp, Keyframe[]>>;
+
+/** How a shape's fill / a text's colour is painted. */
+export type FillType = 'solid' | 'linear' | 'radial';
+
+export interface GradientStop {
+  /** 0..1 along the gradient. */
+  offset: number;
+  color: string;
+}
+
+/** Gradient settings shared by shapes and text (used when fillType isn't 'solid'). */
+export interface GradientFill {
+  fillType: FillType;
+  /** Sorted by offset, at least two. */
+  gradientStops: GradientStop[];
+  /** Degrees, CSS convention: 0 = bottom→top, 90 = left→right. Linear only. */
+  gradientAngle: number;
+}
+
+/** inside: the layer only shows where the mask is opaque. outside: the mask cuts a hole. */
+export type MaskMode = 'inside' | 'outside';
 
 export interface BaseLayer {
   id: string;
@@ -111,9 +133,15 @@ export interface BaseLayer {
   animation: AnimationSettings;
   /** Keyframed properties override the static value of that property. */
   keyframes: KeyframeTracks;
+  /**
+   * Another layer used as this layer's mask (track matte). The mask layer itself
+   * isn't drawn; its shape, opacity and animation define what's visible.
+   */
+  maskId: string | null;
+  maskMode: MaskMode;
 }
 
-export interface ShapeLayer extends BaseLayer {
+export interface ShapeLayer extends BaseLayer, GradientFill {
   type: 'shape';
   shape: ShapeKind;
   fill: string;
@@ -131,7 +159,7 @@ export interface ShapeLayer extends BaseLayer {
 
 export type TextAlign = 'left' | 'center' | 'right';
 
-export interface TextLayer extends BaseLayer {
+export interface TextLayer extends BaseLayer, GradientFill {
   type: 'text';
   text: string;
   fontFamily: string;

@@ -19,6 +19,9 @@ export function LayersPanel() {
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
 
+  const byId = new Map(layers.map((l) => [l.id, l]));
+  const masks = new Set(layers.filter((l) => l.maskId && l.maskId !== l.id && byId.has(l.maskId)).map((l) => l.maskId!));
+
   // Displayed top-most first.
   const displayed = layers.map((l, i) => ({ layer: l, index: i })).reverse();
 
@@ -120,6 +123,20 @@ export function LayersPanel() {
               ) : (
                 <span className="flex-1 truncate" data-testid="layer-name" onDoubleClick={() => setRenaming(layer.id)} title="Double-click to rename">
                   {layer.name}
+                </span>
+              )}
+              {masks.has(layer.id) && (
+                <span className="shrink-0 rounded bg-sky-500/20 px-1 text-[9px] font-semibold tracking-wide text-sky-300 uppercase" title="Used as a mask — not drawn itself" data-testid="layer-mask-badge">
+                  mask
+                </span>
+              )}
+              {layer.maskId && byId.has(layer.maskId) && layer.maskId !== layer.id && (
+                <span
+                  className="shrink-0 rounded bg-white/10 px-1 text-[9px] font-semibold tracking-wide text-gray-300 uppercase"
+                  title={`${layer.maskMode === 'inside' ? 'Shown inside' : 'Cut out by'} “${byId.get(layer.maskId)!.name}”`}
+                  data-testid="layer-masked-badge"
+                >
+                  {layer.maskMode === 'inside' ? '◐ in' : '◑ out'}
                 </span>
               )}
               <div className={cx('flex items-center gap-0.5', !selected && 'opacity-0 group-hover:opacity-100')}>

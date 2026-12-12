@@ -25,12 +25,13 @@ export const KEY_PROP_META: Record<KeyProp, KeyPropMeta> = {
   strokeWidth: { label: 'Stroke width', kind: 'number', display: 1, suffix: 'px', min: 0, max: 500, step: 1, precision: 1 },
   color: { label: 'Text color', kind: 'color', display: 1, min: 0, max: 0, step: 0, precision: 0 },
   strokeColor: { label: 'Outline color', kind: 'color', display: 1, min: 0, max: 0, step: 0, precision: 0 },
+  gradientAngle: { label: 'Gradient angle', kind: 'number', display: 1, suffix: '°', min: -3600, max: 3600, step: 15, precision: 1 },
 };
 
 /** Which properties can be keyframed for each layer type, in display order. */
 export const KEY_PROPS_BY_TYPE: Record<LayerType, KeyProp[]> = {
-  shape: ['x', 'y', 'scale', 'rotation', 'opacity', 'fill', 'stroke', 'strokeWidth'],
-  text: ['x', 'y', 'scale', 'rotation', 'opacity', 'color', 'strokeColor', 'strokeWidth'],
+  shape: ['x', 'y', 'scale', 'rotation', 'opacity', 'fill', 'gradientAngle', 'stroke', 'strokeWidth'],
+  text: ['x', 'y', 'scale', 'rotation', 'opacity', 'color', 'gradientAngle', 'strokeColor', 'strokeWidth'],
   image: ['x', 'y', 'scale', 'rotation', 'opacity'],
 };
 

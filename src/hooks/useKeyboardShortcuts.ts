@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useEditor } from '../store/editorStore';
 import { saveProject } from '../store/actions';
-import { cloneLayer } from '../engine/factory';
+import { cloneLayer, remapMasks } from '../engine/factory';
 import type { Layer } from '../types/document';
 
 type FocusKind = 'text' | 'control' | 'button' | 'none';
@@ -207,6 +207,7 @@ function handleMod(e: KeyboardEvent, lower: string, key: string) {
         copies.push(copy);
         doc = { ...doc, layers: [...doc.layers, copy] };
       }
+      remapMasks(clipboard, copies); // copies are fresh objects already in doc.layers
       useEditor.setState({ doc, selectedIds: copies.map((c) => c.id), dirty: true });
       // Pasting again offsets further.
       clipboard = clipboard.map((l) => ({ ...l, x: l.x + 16, y: l.y + 16 }));

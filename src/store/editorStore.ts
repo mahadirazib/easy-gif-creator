@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { AnimationSettings, Background, GifDocument, Keyframe, KeyProp, Layer, ShapeKind, TextLayer } from '../types/document';
-import { cloneLayer, createDocument, MAX_DURATION, MIN_DURATION, refitText } from '../engine/factory';
+import { cloneLayer, remapMasks, createDocument, MAX_DURATION, MIN_DURATION, refitText } from '../engine/factory';
 import { layerAABB, scaledBox, type Rect } from '../engine/geometry';
 import { hasTrack, isKeyProp, resolveLayer, round4, sortTrack, upsertKeyframe } from '../engine/keyframes';
 import { frameCount, snapToFrame } from '../engine/renderer';
@@ -326,7 +326,11 @@ export const useEditor = create<EditorState>()((set, get) => {
     removeLayers: (ids) => {
       if (ids.length === 0) return;
       const removable = new Set(ids);
-      mutate((d) => ({ ...d, layers: d.layers.filter((l) => !removable.has(l.id)) }));
+      mutate((d) => ({
+        ...d,
+        // Layers masked by a deleted layer become unmasked.
+        layers: d.layers.filter((l) => !removable.has(l.id)).map((l) => (l.maskId && removable.has(l.maskId) ? { ...l, maskId: null } : l)),
+      }));
       set((s) => ({
         selectedIds: s.selectedIds.filter((id) => !removable.has(id)),
         editingTextId: s.editingTextId && removable.has(s.editingTextId) ? null : s.editingTextId,
@@ -344,6 +348,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         clones.push(c);
         working = { ...working, layers: [...working.layers, c] };
       }
+      remapMasks(order, clones);
       mutate((d) => {
         // Insert each clone right above the topmost original.
         const topIdx = Math.max(...order.map((l) => d.layers.findIndex((x) => x.id === l.id)));

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ImagePlus, Wallpaper } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import { addShape, addText, handleDroppedFiles } from '../store/actions';
-import { renderFrame } from '../engine/renderer';
+import { maskLayerIds, renderFrame } from '../engine/renderer';
 import { onImageLoaded } from '../engine/imageCache';
 import { isLayerActive } from '../engine/animation';
 import {
@@ -103,8 +103,11 @@ export function Stage() {
     if (canvas.height !== h) canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    renderFrame(ctx, doc, currentTime, { scale, hiddenIds });
-  }, [doc, zoom, currentTime, imageTick, hiddenIds]);
+    // Selected mask layers are ghosted so they can be seen while positioning them.
+    const masks = maskLayerIds(doc);
+    const ghostMaskIds = new Set(selectedIds.filter((id) => masks.has(id)));
+    renderFrame(ctx, doc, currentTime, { scale, hiddenIds, ghostMaskIds });
+  }, [doc, zoom, currentTime, imageTick, hiddenIds, selectedIds]);
 
   // ---- fit to screen -----------------------------------------------------------
   useLayoutEffect(() => {
@@ -143,9 +146,13 @@ export function Stage() {
     (p: Point, includeLocked = false): Layer | null => {
       const { doc: d, currentTime: t } = useEditor.getState();
       const tol = 4 / zoom;
+      const masks = maskLayerIds(d);
+      const sel = useEditor.getState().selectedIds;
       for (let i = d.layers.length - 1; i >= 0; i--) {
         const l = d.layers[i];
         if (!l.visible || (!includeLocked && l.locked) || !isLayerActive(l, t)) continue;
+        // Mask layers are invisible stencils: only pickable once selected (via the Layers panel).
+        if (masks.has(l.id) && !sel.includes(l.id)) continue;
         if (hitsLayer(layerBoxAt(l, t), p, tol)) return l;
       }
       return null;
@@ -223,7 +230,10 @@ export function Stage() {
         started: false,
         origins: new Map(moving.map((l) => [l.id, resolveLayer(l, t)]).map(([id, r]) => [id as string, { x: (r as Layer).x, y: (r as Layer).y }])),
         bounds: unionRects(moving.map((l) => layerAABB(layerBoxAt(l, t))))!,
-        targets: state.doc.layers.filter((l) => !ids.includes(l.id) && l.visible && isLayerActive(l, t)).map((l) => layerAABB(layerBoxAt(l, t))),
+        targets: (() => {
+          const masks = maskLayerIds(state.doc);
+          return state.doc.layers.filter((l) => !ids.includes(l.id) && !masks.has(l.id) && l.visible && isLayerActive(l, t)).map((l) => layerAABB(layerBoxAt(l, t)));
+        })(),
       };
       return;
     }
@@ -304,7 +314,8 @@ export function Stage() {
         const r = normalizeRect(drag.start, p);
         setMarquee(r);
         const t = state.currentTime;
-        const hits = state.doc.layers.filter((l) => l.visible && !l.locked && isLayerActive(l, t) && rectsIntersect(layerAABB(layerBoxAt(l, t)), r)).map((l) => l.id);
+        const masks = maskLayerIds(state.doc);
+        const hits = state.doc.layers.filter((l) => l.visible && !l.locked && !masks.has(l.id) && isLayerActive(l, t) && rectsIntersect(layerAABB(layerBoxAt(l, t)), r)).map((l) => l.id);
         state.select([...new Set([...drag.base, ...hits])]);
         break;
       }

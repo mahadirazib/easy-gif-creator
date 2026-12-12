@@ -4,6 +4,8 @@ import type {
   Background,
   Easing,
   GifDocument,
+  GradientFill,
+  GradientStop,
   ImageLayer,
   Keyframe,
   KeyframeEasing,
@@ -20,7 +22,8 @@ import { PRESETS, defaultAnimation } from '../engine/animation';
 import { EASINGS } from '../engine/easing';
 import { KEY_PROPS_BY_TYPE, KEY_PROP_META, newKeyframeId, sortTrack } from '../engine/keyframes';
 import { SHAPE_LABELS } from '../engine/shapes';
-import { DEFAULT_DURATION, DEFAULT_FPS, FONT_FAMILIES, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, newId } from '../engine/factory';
+import { DEFAULT_DURATION, DEFAULT_FPS, FONT_FAMILIES, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, defaultGradient, newId } from '../engine/factory';
+import { MAX_STOPS, MIN_STOPS, sortStops } from '../engine/gradient';
 
 export const PROJECT_VERSION = 2;
 export const PROJECT_APP = 'easy-gif-creator';
@@ -70,6 +73,10 @@ export function normalizeDocument(d: Record<string, unknown>): GifDocument {
     seen.add(layer.id);
     layers.push(layer);
   }
+  // Masks must point at another existing layer.
+  for (const layer of layers) {
+    if (layer.maskId && (layer.maskId === layer.id || !seen.has(layer.maskId))) layer.maskId = null;
+  }
   return {
     width: clampNum(width, MIN_DOC_SIZE, MAX_DOC_SIZE),
     height: clampNum(height, MIN_DOC_SIZE, MAX_DOC_SIZE),
@@ -117,6 +124,23 @@ function normalizeKeyframes(k: unknown, type: Layer['type']): KeyframeTracks {
   return out;
 }
 
+function normalizeGradient(l: Record<string, unknown>, from: string, to: string): GradientFill {
+  const def = defaultGradient(from, to);
+  const stops: GradientStop[] = [];
+  if (Array.isArray(l.gradientStops)) {
+    for (const st of l.gradientStops) {
+      if (!isObj(st) || typeof st.color !== 'string' || !st.color) continue;
+      stops.push({ offset: clampNum(num(st.offset, 0), 0, 1), color: st.color });
+      if (stops.length === MAX_STOPS) break;
+    }
+  }
+  return {
+    fillType: oneOf(l.fillType, ['solid', 'linear', 'radial'] as const, 'solid'),
+    gradientStops: stops.length >= MIN_STOPS ? sortStops(stops) : def.gradientStops,
+    gradientAngle: num(l.gradientAngle, def.gradientAngle),
+  };
+}
+
 function normalizeAnimation(a: unknown): AnimationSettings {
   const o = isObj(a) ? a : {};
   const def = defaultAnimation();
@@ -159,6 +183,8 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
     fadeOut: clampNum(num(l.fadeOut, legacyFade === 'fadeOut' ? legacyFadeSecs : 0), 0, MAX_DURATION),
     animation,
     keyframes: normalizeKeyframes(l.keyframes, type),
+    maskId: typeof l.maskId === 'string' && l.maskId ? l.maskId : null,
+    maskMode: oneOf(l.maskMode, ['inside', 'outside'] as const, 'inside'),
   };
   if (type === 'shape') {
     const shape: ShapeLayer = {
@@ -167,6 +193,7 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
       shape: oneOf(l.shape, Object.keys(SHAPE_LABELS) as ShapeKind[], 'rect'),
       fill: str(l.fill, '#ef4444'),
       fillEnabled: bool(l.fillEnabled, true),
+      ...normalizeGradient(l, '#f97316', '#db2777'),
       stroke: str(l.stroke, '#111827'),
       strokeWidth: clampNum(num(l.strokeWidth, 0), 0, 500),
       strokeEnabled: bool(l.strokeEnabled, false),
@@ -186,6 +213,7 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
       fontWeight: clampNum(int(l.fontWeight, 400), 100, 900),
       fontStyle: oneOf(l.fontStyle, ['normal', 'italic'] as const, 'normal'),
       color: str(l.color, '#000000'),
+      ...normalizeGradient(l, '#6366f1', '#ec4899'),
       align: oneOf(l.align, ['left', 'center', 'right'] as const, 'center'),
       lineHeight: clampNum(num(l.lineHeight, 1.2), 0.5, 5),
       letterSpacing: clampNum(num(l.letterSpacing, 0), -50, 200),

@@ -6,6 +6,7 @@ import { LOOP_LABELS, PRESETS, PRESET_ORDER, fitSpeedToLifetime, presetCategory,
 import { SHAPE_LABELS, SHAPE_ORDER } from '../engine/shapes';
 import { FONT_FAMILIES, FPS_OPTIONS, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, fontLabel } from '../engine/factory';
 import { KeyframeSection, KeyToggle } from './KeyframeControls';
+import { GradientEditor } from './GradientEditor';
 import { resolveLayer } from '../engine/keyframes';
 import { Button, ColorField, Label, NumberField, Section, SelectField, SliderField, Toggle, cx } from './ui';
 
@@ -116,6 +117,7 @@ function LayerProperties({ raw }: { raw: Layer }) {
       {layer.type === 'shape' && <ShapeProperties layer={layer} />}
       {layer.type === 'text' && <TextProperties layer={layer} />}
       {layer.type === 'image' && <ImageProperties layer={layer} />}
+      <MaskProperties layer={layer} />
       <TimingProperties layer={layer} />
       <AnimationProperties layer={layer} />
     </>
@@ -138,12 +140,19 @@ function ShapeProperties({ layer }: { layer: ShapeLayer }) {
       {!isLine && (
         <div className="space-y-1.5 rounded border border-edge p-2">
           <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1 text-[12px] font-medium text-gray-300">
-              Fill <KeyToggle layerId={layer.id} prop="fill" />
-            </span>
+            <span className="text-[12px] font-medium text-gray-300">Fill</span>
             <Toggle label="No fill (transparent)" checked={!layer.fillEnabled} onChange={(v) => set({ fillEnabled: !v })} testId="prop-no-fill" />
           </div>
-          <ColorField value={layer.fill} disabled={!layer.fillEnabled} onChange={(fill) => set({ fill })} testId="prop-fill" />
+          <GradientEditor
+            layer={layer}
+            fill={layer}
+            solid={layer.fill}
+            solidProp="fill"
+            onSolidChange={(fill) => set({ fill })}
+            disabled={!layer.fillEnabled}
+            testPrefix="fill"
+            solidTestId="prop-fill"
+          />
         </div>
       )}
       <div className="space-y-1.5 rounded border border-edge p-2">
@@ -192,10 +201,9 @@ function TextProperties({ layer }: { layer: TextLayer }) {
         <NumberField label="Size" suffix="px" value={layer.fontSize} min={4} max={1000} precision={1} onChange={(fontSize) => set({ fontSize })} testId="prop-font-size" />
         <SelectField label="Weight" value={layer.fontWeight} testId="prop-font-weight" options={WEIGHTS.map((w) => ({ value: w, label: String(w) }))} onChange={(fontWeight) => set({ fontWeight })} />
       </div>
-      <div className="flex items-end gap-2">
-        <div className="flex-1">
-          <ColorField label="Color" value={layer.color} onChange={(color) => set({ color })} testId="prop-text-color" labelExtra={<KeyToggle layerId={layer.id} prop="color" />} />
-        </div>
+      <div className="space-y-1.5 rounded border border-edge p-2">
+        <span className="text-[12px] font-medium text-gray-300">Text fill</span>
+        <GradientEditor layer={layer} fill={layer} solid={layer.color} solidProp="color" onSolidChange={(color) => set({ color })} testPrefix="text-fill" solidTestId="prop-text-color" />
       </div>
       <div className="flex items-center gap-1">
         <Button size="icon" variant="ghost" active={layer.fontWeight >= 700} aria-label="Bold" title="Bold" onClick={() => set({ fontWeight: layer.fontWeight >= 700 ? 400 : 700 })}>
@@ -264,6 +272,78 @@ function ImageProperties({ layer }: { layer: ImageLayer }) {
           Fill canvas
         </Button>
       </div>
+    </Section>
+  );
+}
+
+function MaskProperties({ layer }: { layer: Layer }) {
+  const layers = useEditor((s) => s.doc.layers);
+  const { updateLayer, updateLayers, select } = useEditor.getState();
+  const others = layers.filter((l) => l.id !== layer.id).reverse(); // top-most first, like the Layers panel
+  const mask = layer.maskId ? layers.find((l) => l.id === layer.maskId && l.id !== layer.id) : undefined;
+  const maskedBy = layers.filter((l) => l.maskId === layer.id && l.id !== layer.id);
+
+  const setMask = (maskId: string) => {
+    if (!maskId) {
+      updateLayer(layer.id, { maskId: null });
+      return;
+    }
+    // Two layers masking each other would both disappear: break the loop.
+    const target = layers.find((l) => l.id === maskId);
+    const patches: Record<string, Partial<Layer>> = { [layer.id]: { maskId } };
+    if (target?.maskId === layer.id) patches[target.id] = { maskId: null };
+    updateLayers(patches);
+  };
+
+  return (
+    <Section title="Mask" testId="mask-properties">
+      {maskedBy.length > 0 && (
+        <div className="space-y-1.5 rounded border border-sky-500/40 bg-sky-500/10 p-2 text-[11px] leading-snug text-sky-100" data-testid="mask-source-note">
+          <p>
+            This layer is a <b>mask</b> for {maskedBy.map((l) => `“${l.name}”`).join(', ')}. It isn't drawn itself — its shape, opacity and animation decide what shows. It's
+            ghosted on the canvas while selected.
+          </p>
+          <Button size="sm" onClick={() => updateLayers(Object.fromEntries(maskedBy.map((l) => [l.id, { maskId: null }])))} data-testid="mask-release">
+            Stop using as mask
+          </Button>
+        </div>
+      )}
+      <SelectField
+        label="Mask with layer"
+        value={mask?.id ?? ''}
+        testId="prop-mask"
+        options={[{ value: '', label: 'None' }, ...others.map((l) => ({ value: l.id, label: l.name }))]}
+        onChange={setMask}
+      />
+      {mask && (
+        <>
+          <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label="Mask mode">
+            {(
+              [
+                ['inside', 'Show inside', 'Only the parts inside the mask are visible'],
+                ['outside', 'Cut out', 'The mask punches a hole in this layer'],
+              ] as const
+            ).map(([mode, label, title]) => (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={layer.maskMode === mode}
+                title={title}
+                data-testid={`mask-mode-${mode}`}
+                className={cx('h-7 rounded border text-[11px]', layer.maskMode === mode ? 'border-accent bg-accent/20 text-white' : 'border-edge bg-panel-2 text-gray-300 hover:bg-panel-3')}
+                onClick={() => updateLayer(layer.id, { maskMode: mode })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <Button size="sm" variant="ghost" className="w-full" onClick={() => select([mask.id])} data-testid="mask-select">
+            Select mask layer “{mask.name}”
+          </Button>
+        </>
+      )}
+      {!mask && maskedBy.length === 0 && <p className="text-[11px] text-gray-500">Pick a layer to use as a stencil, e.g. a circle to crop a photo, or text to cut out of a shape.</p>}
     </Section>
   );
 }
