@@ -1,0 +1,406 @@
+import { create } from 'zustand';
+import type { AnimationSettings, Background, GifDocument, Layer, ShapeKind, TextLayer } from '../types/document';
+import { cloneLayer, createDocument, MAX_DURATION, MIN_DURATION, refitText } from '../engine/factory';
+import { layerAABB, type Rect } from '../engine/geometry';
+import { frameCount, snapToFrame } from '../engine/renderer';
+
+export type Tool = 'select' | 'text' | 'shape';
+export type AlignKind = 'left' | 'centerH' | 'right' | 'top' | 'middleV' | 'bottom';
+export type Dialog = 'newDocument' | 'export' | 'background' | 'shortcuts' | null;
+
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  layerId: string;
+}
+
+export interface Toast {
+  id: number;
+  kind: 'info' | 'success' | 'error';
+  message: string;
+}
+
+const HISTORY_LIMIT = 150;
+const COALESCE_MS = 800;
+
+interface HistoryState {
+  past: GifDocument[];
+  future: GifDocument[];
+  lastKey: string | null;
+  lastTime: number;
+}
+
+export interface EditorState {
+  doc: GifDocument;
+  selectedIds: string[];
+  tool: Tool;
+  shapeKind: ShapeKind;
+  zoom: number;
+  /** Increments to ask the workspace to re-fit the canvas. */
+  fitRequest: number;
+  currentTime: number;
+  isPlaying: boolean;
+  history: HistoryState;
+  dialog: Dialog;
+  contextMenu: ContextMenuState | null;
+  toasts: Toast[];
+  /** Layer whose text is being edited inline on the canvas. */
+  editingTextId: string | null;
+  /** True once the document has unsaved changes. */
+  dirty: boolean;
+
+  // history
+  pushHistory: (key?: string) => void;
+  undo: () => void;
+  redo: () => void;
+
+  // document
+  newDocument: (width: number, height: number, background: Background) => void;
+  loadDocument: (doc: GifDocument) => void;
+  setDocSize: (width: number, height: number) => void;
+  setBackground: (patch: Partial<Background>, historyKey?: string) => void;
+  setDuration: (seconds: number) => void;
+  setFps: (fps: number) => void;
+  setLoop: (loop: boolean) => void;
+  markSaved: () => void;
+
+  // layers
+  addLayer: (layer: Layer, select?: boolean) => void;
+  updateLayer: (id: string, patch: Partial<Layer>, historyKey?: string | false) => void;
+  updateLayers: (patches: Record<string, Partial<Layer>>, historyKey?: string | false) => void;
+  updateAnimation: (id: string, patch: Partial<AnimationSettings>, historyKey?: string) => void;
+  removeLayers: (ids: string[]) => void;
+  duplicateLayers: (ids: string[]) => void;
+  moveLayerTo: (id: string, index: number) => void;
+  bringToFront: (id: string) => void;
+  bringForward: (id: string) => void;
+  sendBackward: (id: string) => void;
+  sendToBack: (id: string) => void;
+  align: (kind: AlignKind) => void;
+  nudge: (dx: number, dy: number) => void;
+
+  // selection & tools
+  select: (ids: string[]) => void;
+  toggleSelect: (id: string) => void;
+  selectAll: () => void;
+  setTool: (tool: Tool, shapeKind?: ShapeKind) => void;
+  setEditingText: (id: string | null) => void;
+
+  // view
+  setZoom: (zoom: number) => void;
+  requestFit: () => void;
+
+  // playback
+  setTime: (t: number) => void;
+  play: () => void;
+  pause: () => void;
+  togglePlay: () => void;
+  stop: () => void;
+
+  // ui
+  openDialog: (d: Dialog) => void;
+  closeDialog: () => void;
+  openContextMenu: (m: ContextMenuState) => void;
+  closeContextMenu: () => void;
+  toast: (message: string, kind?: Toast['kind']) => void;
+  dismissToast: (id: number) => void;
+}
+
+let toastSeq = 1;
+
+const clampZoom = (z: number) => Math.min(8, Math.max(0.05, z));
+
+function patchLayer(layer: Layer, patch: Partial<Layer>): Layer {
+  const next = { ...layer, ...patch } as Layer;
+  if (next.type === 'text') {
+    const textKeys: (keyof TextLayer)[] = ['text', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'strokeEnabled', 'strokeWidth'];
+    const needsRefit = textKeys.some((k) => k in patch) && !('width' in patch && 'height' in patch);
+    if (needsRefit) return refitText(next);
+  }
+  return next;
+}
+
+function reorder(layers: Layer[], from: number, to: number): Layer[] {
+  const out = layers.slice();
+  const [item] = out.splice(from, 1);
+  out.splice(Math.max(0, Math.min(out.length, to)), 0, item);
+  return out;
+}
+
+export const useEditor = create<EditorState>()((set, get) => {
+  /** Apply a document mutation, optionally recording history first. */
+  const mutate = (fn: (doc: GifDocument) => GifDocument, historyKey?: string | false) => {
+    if (historyKey !== false) get().pushHistory(historyKey);
+    set((s) => ({ doc: fn(s.doc), dirty: true }));
+  };
+
+  const mapLayers = (doc: GifDocument, fn: (l: Layer) => Layer): GifDocument => ({ ...doc, layers: doc.layers.map(fn) });
+
+  const indexOf = (id: string) => get().doc.layers.findIndex((l) => l.id === id);
+
+  return {
+    doc: createDocument(),
+    selectedIds: [],
+    tool: 'select',
+    shapeKind: 'circle',
+    zoom: 1,
+    fitRequest: 0,
+    currentTime: 0,
+    isPlaying: false,
+    history: { past: [], future: [], lastKey: null, lastTime: 0 },
+    dialog: 'newDocument',
+    contextMenu: null,
+    toasts: [],
+    editingTextId: null,
+    dirty: false,
+
+    // ---- history -------------------------------------------------------------
+    pushHistory: (key) => {
+      const { history, doc } = get();
+      const now = Date.now();
+      if (key && key === history.lastKey && now - history.lastTime < COALESCE_MS) {
+        set({ history: { ...history, lastTime: now } });
+        return;
+      }
+      const past = [...history.past, doc];
+      if (past.length > HISTORY_LIMIT) past.shift();
+      set({ history: { past, future: [], lastKey: key ?? null, lastTime: now } });
+    },
+    undo: () => {
+      const { history, doc } = get();
+      if (history.past.length === 0) return;
+      const prev = history.past[history.past.length - 1];
+      set({
+        doc: prev,
+        dirty: true,
+        history: { past: history.past.slice(0, -1), future: [doc, ...history.future], lastKey: null, lastTime: 0 },
+        selectedIds: get().selectedIds.filter((id) => prev.layers.some((l) => l.id === id)),
+        currentTime: Math.min(get().currentTime, snapToFrame(prev.duration, prev.fps, prev.duration)),
+      });
+    },
+    redo: () => {
+      const { history, doc } = get();
+      if (history.future.length === 0) return;
+      const [next, ...rest] = history.future;
+      set({
+        doc: next,
+        dirty: true,
+        history: { past: [...history.past, doc], future: rest, lastKey: null, lastTime: 0 },
+        selectedIds: get().selectedIds.filter((id) => next.layers.some((l) => l.id === id)),
+      });
+    },
+
+    // ---- document ------------------------------------------------------------
+    newDocument: (width, height, background) => {
+      set({
+        doc: createDocument(width, height, background),
+        selectedIds: [],
+        currentTime: 0,
+        isPlaying: false,
+        tool: 'select',
+        history: { past: [], future: [], lastKey: null, lastTime: 0 },
+        editingTextId: null,
+        contextMenu: null,
+        dirty: false,
+        fitRequest: get().fitRequest + 1,
+      });
+    },
+    loadDocument: (doc) => {
+      set({
+        doc,
+        selectedIds: [],
+        currentTime: 0,
+        isPlaying: false,
+        tool: 'select',
+        history: { past: [], future: [], lastKey: null, lastTime: 0 },
+        editingTextId: null,
+        contextMenu: null,
+        dirty: false,
+        fitRequest: get().fitRequest + 1,
+      });
+    },
+    setDocSize: (width, height) => {
+      mutate((d) => ({ ...d, width, height }));
+      set({ fitRequest: get().fitRequest + 1 });
+    },
+    setBackground: (patch, historyKey = 'background') => mutate((d) => ({ ...d, background: { ...d.background, ...patch } }), historyKey),
+    setDuration: (seconds) => {
+      const duration = Math.round(Math.min(MAX_DURATION, Math.max(MIN_DURATION, seconds)) * 100) / 100;
+      mutate((d) => {
+        const old = d.duration;
+        return {
+          ...d,
+          duration,
+          layers: d.layers.map((l) => {
+            // Layers spanning to the end keep spanning to the (new) end.
+            let endTime = Math.abs(l.endTime - old) < 1e-6 ? duration : Math.min(l.endTime, duration);
+            let startTime = Math.min(l.startTime, duration);
+            if (endTime - startTime < 0.05) {
+              startTime = Math.max(0, endTime - Math.min(0.5, duration));
+              endTime = Math.max(endTime, startTime + 0.05);
+            }
+            return { ...l, startTime, endTime };
+          }),
+        };
+      }, 'duration');
+      const d = get().doc;
+      set({ currentTime: snapToFrame(get().currentTime, d.fps, d.duration) });
+    },
+    setFps: (fps) => {
+      mutate((d) => ({ ...d, fps }), 'fps');
+      const d = get().doc;
+      set({ currentTime: snapToFrame(get().currentTime, d.fps, d.duration) });
+    },
+    setLoop: (loop) => mutate((d) => ({ ...d, loop }), false),
+    markSaved: () => set({ dirty: false }),
+
+    // ---- layers --------------------------------------------------------------
+    addLayer: (layer, select = true) => {
+      mutate((d) => ({ ...d, layers: [...d.layers, layer] }));
+      if (select) set({ selectedIds: [layer.id] });
+    },
+    updateLayer: (id, patch, historyKey) => {
+      mutate((d) => mapLayers(d, (l) => (l.id === id ? patchLayer(l, patch) : l)), historyKey === undefined ? `layer:${id}:${Object.keys(patch).join(',')}` : historyKey);
+    },
+    updateLayers: (patches, historyKey) => {
+      mutate((d) => mapLayers(d, (l) => (patches[l.id] ? patchLayer(l, patches[l.id]) : l)), historyKey === undefined ? undefined : historyKey);
+    },
+    updateAnimation: (id, patch, historyKey) => {
+      mutate(
+        (d) => mapLayers(d, (l) => (l.id === id ? { ...l, animation: { ...l.animation, ...patch } } : l)),
+        historyKey ?? `anim:${id}:${Object.keys(patch).join(',')}`,
+      );
+    },
+    removeLayers: (ids) => {
+      if (ids.length === 0) return;
+      const removable = new Set(ids);
+      mutate((d) => ({ ...d, layers: d.layers.filter((l) => !removable.has(l.id)) }));
+      set((s) => ({
+        selectedIds: s.selectedIds.filter((id) => !removable.has(id)),
+        editingTextId: s.editingTextId && removable.has(s.editingTextId) ? null : s.editingTextId,
+      }));
+    },
+    duplicateLayers: (ids) => {
+      const { doc } = get();
+      const order = doc.layers.filter((l) => ids.includes(l.id));
+      if (order.length === 0) return;
+      let working = doc;
+      const clones: Layer[] = [];
+      for (const l of order) {
+        const c = cloneLayer(l, working);
+        clones.push(c);
+        working = { ...working, layers: [...working.layers, c] };
+      }
+      mutate((d) => {
+        // Insert each clone right above the topmost original.
+        const topIdx = Math.max(...order.map((l) => d.layers.findIndex((x) => x.id === l.id)));
+        const layers = d.layers.slice();
+        layers.splice(topIdx + 1, 0, ...clones);
+        return { ...d, layers };
+      });
+      set({ selectedIds: clones.map((c) => c.id) });
+    },
+    moveLayerTo: (id, index) => {
+      const from = indexOf(id);
+      if (from < 0 || from === index) return;
+      mutate((d) => ({ ...d, layers: reorder(d.layers, from, index) }));
+    },
+    bringToFront: (id) => get().moveLayerTo(id, get().doc.layers.length - 1),
+    bringForward: (id) => {
+      const i = indexOf(id);
+      if (i >= 0 && i < get().doc.layers.length - 1) get().moveLayerTo(id, i + 1);
+    },
+    sendBackward: (id) => {
+      const i = indexOf(id);
+      if (i > 0) get().moveLayerTo(id, i - 1);
+    },
+    sendToBack: (id) => get().moveLayerTo(id, 0),
+    align: (kind) => {
+      const { doc, selectedIds } = get();
+      const targets = doc.layers.filter((l) => selectedIds.includes(l.id) && !l.locked);
+      if (targets.length === 0) return;
+      const selected = doc.layers.filter((l) => selectedIds.includes(l.id));
+      // One layer aligns to the canvas. Several align to the largest selected layer
+      // (the "key object"), so e.g. text centres inside a circle without moving it.
+      const key = selected.length > 1 ? largestLayer(selected) : null;
+      const ref: Rect = key ? layerAABB(key) : { x: 0, y: 0, width: doc.width, height: doc.height };
+      const patches: Record<string, Partial<Layer>> = {};
+      for (const l of targets) {
+        if (key && l.id === key.id) continue;
+        const b = layerAABB(l);
+        let dx = 0;
+        let dy = 0;
+        if (kind === 'left') dx = ref.x - b.x;
+        if (kind === 'centerH') dx = ref.x + ref.width / 2 - (b.x + b.width / 2);
+        if (kind === 'right') dx = ref.x + ref.width - (b.x + b.width);
+        if (kind === 'top') dy = ref.y - b.y;
+        if (kind === 'middleV') dy = ref.y + ref.height / 2 - (b.y + b.height / 2);
+        if (kind === 'bottom') dy = ref.y + ref.height - (b.y + b.height);
+        patches[l.id] = { x: round2(l.x + dx), y: round2(l.y + dy) };
+      }
+      get().updateLayers(patches);
+    },
+    nudge: (dx, dy) => {
+      const { doc, selectedIds } = get();
+      const patches: Record<string, Partial<Layer>> = {};
+      for (const l of doc.layers) if (selectedIds.includes(l.id) && !l.locked) patches[l.id] = { x: l.x + dx, y: l.y + dy };
+      if (Object.keys(patches).length) get().updateLayers(patches, `nudge:${selectedIds.join(',')}`);
+    },
+
+    // ---- selection & tools -----------------------------------------------------
+    select: (ids) => set({ selectedIds: ids, contextMenu: null }),
+    toggleSelect: (id) =>
+      set((s) => ({ selectedIds: s.selectedIds.includes(id) ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id] })),
+    selectAll: () => set((s) => ({ selectedIds: s.doc.layers.filter((l) => l.visible && !l.locked).map((l) => l.id) })),
+    setTool: (tool, shapeKind) => set((s) => ({ tool, shapeKind: shapeKind ?? s.shapeKind, editingTextId: null })),
+    setEditingText: (id) => set({ editingTextId: id }),
+
+    // ---- view ----------------------------------------------------------------
+    setZoom: (zoom) => set({ zoom: clampZoom(zoom) }),
+    requestFit: () => set((s) => ({ fitRequest: s.fitRequest + 1 })),
+
+    // ---- playback ------------------------------------------------------------
+    setTime: (t) => {
+      const { doc } = get();
+      set({ currentTime: snapToFrame(t, doc.fps, doc.duration) });
+    },
+    play: () => {
+      const { doc, currentTime } = get();
+      // Restart from the beginning if parked on the last frame.
+      const last = (frameCount(doc.duration, doc.fps) - 1) / doc.fps;
+      set({ isPlaying: true, currentTime: currentTime >= last - 1e-6 ? 0 : currentTime, editingTextId: null });
+    },
+    pause: () => set({ isPlaying: false }),
+    togglePlay: () => (get().isPlaying ? get().pause() : get().play()),
+    stop: () => set({ isPlaying: false, currentTime: 0 }),
+
+    // ---- ui ------------------------------------------------------------------
+    openDialog: (dialog) => set({ dialog, contextMenu: null, isPlaying: dialog === 'export' ? false : get().isPlaying }),
+    closeDialog: () => set({ dialog: null }),
+    openContextMenu: (contextMenu) => set({ contextMenu }),
+    closeContextMenu: () => set({ contextMenu: null }),
+    toast: (message, kind = 'info') => {
+      const id = toastSeq++;
+      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, message }] }));
+      setTimeout(() => get().dismissToast(id), kind === 'error' ? 6000 : 3000);
+    },
+    dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  };
+});
+
+function largestLayer(layers: Layer[]): Layer {
+  return layers.reduce((best, l) => {
+    const a = layerAABB(l);
+    const b = layerAABB(best);
+    return a.width * a.height > b.width * b.height ? l : best;
+  });
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/** Convenience selector for the selected layers in z-order. */
+export function selectedLayers(s: Pick<EditorState, 'doc' | 'selectedIds'>): Layer[] {
+  return s.doc.layers.filter((l) => s.selectedIds.includes(l.id));
+}

@@ -1,0 +1,98 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-panel: #1e1f24;
+  --color-panel-2: #26272d;
+  --color-panel-3: #2f3038;
+  --color-edge: #34353d;
+  --color-workspace: #141518;
+  --color-accent: #6366f1;
+  --color-accent-hover: #7c7ff5;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--color-workspace);
+  color: #e5e7eb;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+select {
+  user-select: text;
+}
+
+.checkerboard {
+  background-color: #fff;
+  background-image:
+    linear-gradient(45deg, #d4d4d8 25%, transparent 25%),
+    linear-gradient(-45deg, #d4d4d8 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d4d4d8 75%),
+    linear-gradient(-45deg, transparent 75%, #d4d4d8 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+.field {
+  @apply h-7 w-full min-w-0 rounded border border-edge bg-panel-2 px-2 text-[12px] text-gray-100 outline-none transition-colors focus:border-accent;
+}
+
+.field:disabled {
+  @apply opacity-50;
+}
+
+select.field {
+  @apply pr-1;
+}
+
+input[type='number'].field::-webkit-inner-spin-button {
+  opacity: 0.4;
+}
+
+input[type='range'] {
+  accent-color: var(--color-accent);
+}
+
+input[type='checkbox'] {
+  accent-color: var(--color-accent);
+}
+
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #3f3f46 transparent;
+}
+
+@keyframes toast-in {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.animate-toast {
+  animation: toast-in 160ms ease-out;
+}

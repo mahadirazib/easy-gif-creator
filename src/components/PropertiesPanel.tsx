@@ -1,0 +1,365 @@
+import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, Repeat } from 'lucide-react';
+import { useEditor } from '../store/editorStore';
+import type { AnimationPreset, ImageLayer, Layer, ShapeKind, ShapeLayer, TextLayer } from '../types/document';
+import { EASING_LABELS } from '../engine/easing';
+import { LOOP_LABELS, PRESETS, PRESET_ORDER, fitSpeedToLifetime, presetCategory, presetSettings } from '../engine/animation';
+import { SHAPE_LABELS, SHAPE_ORDER } from '../engine/shapes';
+import { FONT_FAMILIES, FPS_OPTIONS, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, fontLabel } from '../engine/factory';
+import { Button, ColorField, Label, NumberField, Section, SelectField, SliderField, Toggle, cx } from './ui';
+
+export function PropertiesPanel() {
+  const selectedIds = useEditor((s) => s.selectedIds);
+  const layer = useEditor((s) => (s.selectedIds.length === 1 ? s.doc.layers.find((l) => l.id === s.selectedIds[0]) : undefined));
+
+  return (
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto" data-testid="properties-panel">
+      {selectedIds.length === 0 && <DocumentProperties />}
+      {selectedIds.length > 1 && <MultiProperties />}
+      {layer && <LayerProperties key={layer.id} layer={layer} />}
+    </div>
+  );
+}
+
+function DocumentProperties() {
+  const doc = useEditor((s) => s.doc);
+  const { setDocSize, setBackground, setDuration, setFps, openDialog } = useEditor.getState();
+  return (
+    <>
+      <Section title="Document" testId="doc-properties">
+        <div className="grid grid-cols-2 gap-2">
+          <NumberField label="Width" suffix="px" value={doc.width} min={MIN_DOC_SIZE} max={MAX_DOC_SIZE} onChange={(v) => setDocSize(v, doc.height)} testId="doc-width" />
+          <NumberField label="Height" suffix="px" value={doc.height} min={MIN_DOC_SIZE} max={MAX_DOC_SIZE} onChange={(v) => setDocSize(doc.width, v)} testId="doc-height" />
+        </div>
+      </Section>
+      <Section title="Background" actions={<Button size="sm" variant="ghost" onClick={() => openDialog('background')}>More…</Button>}>
+        <SelectField
+          label="Type"
+          value={doc.background.type}
+          testId="doc-bg-type"
+          options={[
+            { value: 'color', label: 'Solid color' },
+            { value: 'transparent', label: 'Transparent' },
+            { value: 'image', label: 'Image' },
+          ]}
+          onChange={(type) => (type === 'image' && !doc.background.image ? openDialog('background') : setBackground({ type }))}
+        />
+        {doc.background.type !== 'transparent' && <ColorField label="Color" value={doc.background.color} onChange={(color) => setBackground({ color })} />}
+      </Section>
+      <Section title="Animation">
+        <div className="grid grid-cols-2 gap-2">
+          <NumberField label="Duration" suffix="s" value={doc.duration} min={MIN_DURATION} max={MAX_DURATION} step={0.5} precision={2} onChange={setDuration} />
+          <SelectField label="FPS" value={doc.fps} options={FPS_OPTIONS.map((f) => ({ value: f, label: `${f} fps` }))} onChange={setFps} />
+        </div>
+      </Section>
+      <div className="px-3 py-4 text-[12px] leading-relaxed text-gray-500">
+        Tip: select a layer to edit its properties and add animation effects. Right-click a layer for stacking options.
+      </div>
+    </>
+  );
+}
+
+function MultiProperties() {
+  const layers = useEditor((s) => s.doc.layers);
+  const selectedIds = useEditor((s) => s.selectedIds);
+  const selected = layers.filter((l) => selectedIds.includes(l.id));
+  const { updateLayers, pushHistory } = useEditor.getState();
+  const applyPreset = (preset: AnimationPreset) => {
+    pushHistory();
+    const patches: Record<string, Partial<Layer>> = {};
+    for (const l of selected) patches[l.id] = { animation: presetSettings(preset, l.endTime - l.startTime) };
+    updateLayers(patches, false);
+  };
+  return (
+    <>
+      <Section title={`${selected.length} layers selected`}>
+        <p className="text-[12px] text-gray-400">Use the alignment bar above the canvas to align the selected layers to the largest one — e.g. centre text inside a circle.</p>
+      </Section>
+      <Section title="Animation (all selected)">
+        <PresetGrid value={selected.every((l) => l.animation.preset === selected[0]?.animation.preset) ? selected[0]?.animation.preset : undefined} onChange={applyPreset} />
+      </Section>
+    </>
+  );
+}
+
+function LayerProperties({ layer }: { layer: Layer }) {
+  const { updateLayer } = useEditor.getState();
+  const set = (patch: Partial<Layer>) => updateLayer(layer.id, patch);
+  const isText = layer.type === 'text';
+
+  return (
+    <>
+      <Section title="Layer" testId="layer-properties">
+        <div>
+          <Label className="mb-0.5">Name</Label>
+          <input className="field" value={layer.name} data-testid="prop-name" onChange={(e) => set({ name: e.target.value })} />
+        </div>
+      </Section>
+      <Section title="Transform">
+        <div className="grid grid-cols-2 gap-2">
+          <NumberField label="X" value={layer.x} precision={1} onChange={(x) => set({ x })} testId="prop-x" />
+          <NumberField label="Y" value={layer.y} precision={1} onChange={(y) => set({ y })} testId="prop-y" />
+          <NumberField label="W" value={layer.width} min={1} max={10000} precision={1} disabled={isText} onChange={(width) => set(resizeAroundCenter(layer, width, layer.height))} testId="prop-w" />
+          <NumberField label="H" value={layer.height} min={1} max={10000} precision={1} disabled={isText} onChange={(height) => set(resizeAroundCenter(layer, layer.width, height))} testId="prop-h" />
+          <NumberField label="Rotation" suffix="°" value={layer.rotation} min={-360} max={360} precision={1} onChange={(rotation) => set({ rotation })} testId="prop-rotation" />
+          <NumberField label="Opacity" suffix="%" value={Math.round(layer.opacity * 100)} min={0} max={100} onChange={(v) => set({ opacity: v / 100 })} testId="prop-opacity" />
+        </div>
+        {isText && <p className="text-[11px] text-gray-500">Text boxes size automatically — change the font size or drag a corner to scale.</p>}
+      </Section>
+      {layer.type === 'shape' && <ShapeProperties layer={layer} />}
+      {layer.type === 'text' && <TextProperties layer={layer} />}
+      {layer.type === 'image' && <ImageProperties layer={layer} />}
+      <TimingProperties layer={layer} />
+      <AnimationProperties layer={layer} />
+    </>
+  );
+}
+
+function resizeAroundCenter(layer: Layer, width: number, height: number): Partial<Layer> {
+  const cx = layer.x + layer.width / 2;
+  const cy = layer.y + layer.height / 2;
+  return { width, height, x: Math.round((cx - width / 2) * 100) / 100, y: Math.round((cy - height / 2) * 100) / 100 };
+}
+
+function ShapeProperties({ layer }: { layer: ShapeLayer }) {
+  const { updateLayer } = useEditor.getState();
+  const set = (patch: Partial<ShapeLayer>) => updateLayer(layer.id, patch);
+  const isLine = layer.shape === 'line';
+  return (
+    <Section title="Shape" testId="shape-properties">
+      <SelectField<ShapeKind> label="Shape" value={layer.shape} testId="prop-shape-kind" options={SHAPE_ORDER.map((k) => ({ value: k, label: SHAPE_LABELS[k] }))} onChange={(shape) => set({ shape })} />
+      {!isLine && (
+        <div className="space-y-1.5 rounded border border-edge p-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[12px] font-medium text-gray-300">Fill</span>
+            <Toggle label="No fill (transparent)" checked={!layer.fillEnabled} onChange={(v) => set({ fillEnabled: !v })} testId="prop-no-fill" />
+          </div>
+          <ColorField value={layer.fill} disabled={!layer.fillEnabled} onChange={(fill) => set({ fill })} testId="prop-fill" />
+        </div>
+      )}
+      <div className="space-y-1.5 rounded border border-edge p-2">
+        <div className="flex items-center justify-between">
+          <span className="text-[12px] font-medium text-gray-300">{isLine ? 'Line' : 'Stroke / Outline'}</span>
+          {!isLine && <Toggle label="Enabled" checked={layer.strokeEnabled} onChange={(strokeEnabled) => set({ strokeEnabled })} testId="prop-stroke-enabled" />}
+        </div>
+        <div className="grid grid-cols-[1fr_80px] gap-2">
+          <ColorField value={layer.stroke} disabled={!isLine && !layer.strokeEnabled} onChange={(stroke) => set({ stroke })} testId="prop-stroke" />
+          <NumberField value={layer.strokeWidth} min={0} max={200} suffix="px" disabled={!isLine && !layer.strokeEnabled} onChange={(strokeWidth) => set({ strokeWidth })} testId="prop-stroke-width" />
+        </div>
+      </div>
+      {layer.shape === 'roundRect' && <NumberField label="Corner radius" suffix="px" value={layer.cornerRadius} min={0} max={1000} onChange={(cornerRadius) => set({ cornerRadius })} />}
+      {(layer.shape === 'star' || layer.shape === 'polygon') && (
+        <div className="grid grid-cols-2 gap-2">
+          <NumberField label={layer.shape === 'star' ? 'Points' : 'Sides'} value={layer.points} min={3} max={50} onChange={(points) => set({ points })} />
+          {layer.shape === 'star' && <NumberField label="Inner ratio" value={layer.innerRatio} min={0.1} max={0.95} step={0.05} precision={2} onChange={(innerRatio) => set({ innerRatio })} />}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+const WEIGHTS = [300, 400, 500, 600, 700, 800, 900];
+
+function TextProperties({ layer }: { layer: TextLayer }) {
+  const { updateLayer } = useEditor.getState();
+  const set = (patch: Partial<TextLayer>) => updateLayer(layer.id, patch);
+  const families = FONT_FAMILIES.includes(layer.fontFamily) ? FONT_FAMILIES : [layer.fontFamily, ...FONT_FAMILIES];
+  return (
+    <Section title="Text" testId="text-properties">
+      <div>
+        <Label className="mb-0.5">Content</Label>
+        <textarea
+          className="field h-16 resize-y py-1 leading-snug"
+          value={layer.text}
+          data-testid="prop-text"
+          onChange={(e) => updateLayer(layer.id, { text: e.target.value }, `text:${layer.id}`)}
+        />
+      </div>
+      <SelectField label="Font" value={layer.fontFamily} testId="prop-font" options={families.map((f) => ({ value: f, label: fontLabel(f) }))} onChange={(fontFamily) => set({ fontFamily })} />
+      <div className="grid grid-cols-2 gap-2">
+        <NumberField label="Size" suffix="px" value={layer.fontSize} min={4} max={1000} precision={1} onChange={(fontSize) => set({ fontSize })} testId="prop-font-size" />
+        <SelectField label="Weight" value={layer.fontWeight} testId="prop-font-weight" options={WEIGHTS.map((w) => ({ value: w, label: String(w) }))} onChange={(fontWeight) => set({ fontWeight })} />
+      </div>
+      <div className="flex items-end gap-2">
+        <div className="flex-1">
+          <ColorField label="Color" value={layer.color} onChange={(color) => set({ color })} testId="prop-text-color" />
+        </div>
+      </div>
+      <div className="flex items-center gap-1">
+        <Button size="icon" variant="ghost" active={layer.fontWeight >= 700} aria-label="Bold" title="Bold" onClick={() => set({ fontWeight: layer.fontWeight >= 700 ? 400 : 700 })}>
+          <Bold size={14} />
+        </Button>
+        <Button size="icon" variant="ghost" active={layer.fontStyle === 'italic'} aria-label="Italic" title="Italic" data-testid="prop-italic" onClick={() => set({ fontStyle: layer.fontStyle === 'italic' ? 'normal' : 'italic' })}>
+          <Italic size={14} />
+        </Button>
+        <div className="mx-1 h-5 w-px bg-edge" />
+        {(['left', 'center', 'right'] as const).map((a) => (
+          <Button key={a} size="icon" variant="ghost" active={layer.align === a} aria-label={`Align text ${a}`} title={`Align text ${a}`} onClick={() => set({ align: a })}>
+            {a === 'left' ? <AlignLeft size={14} /> : a === 'center' ? <AlignCenter size={14} /> : <AlignRight size={14} />}
+          </Button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <NumberField label="Line height" value={layer.lineHeight} min={0.5} max={5} step={0.1} precision={2} onChange={(lineHeight) => set({ lineHeight })} />
+        <NumberField label="Letter spacing" suffix="px" value={layer.letterSpacing} min={-50} max={200} step={0.5} precision={1} onChange={(letterSpacing) => set({ letterSpacing })} />
+      </div>
+      <div className="space-y-1.5 rounded border border-edge p-2">
+        <Toggle label="Outline / stroke" checked={layer.strokeEnabled} onChange={(strokeEnabled) => set({ strokeEnabled })} testId="prop-text-stroke" />
+        {layer.strokeEnabled && (
+          <div className="grid grid-cols-[1fr_80px] gap-2">
+            <ColorField value={layer.strokeColor} onChange={(strokeColor) => set({ strokeColor })} />
+            <NumberField value={layer.strokeWidth} min={0} max={100} suffix="px" onChange={(strokeWidth) => set({ strokeWidth })} />
+          </div>
+        )}
+      </div>
+      <div className="space-y-1.5 rounded border border-edge p-2">
+        <Toggle label="Shadow" checked={layer.shadowEnabled} onChange={(shadowEnabled) => set({ shadowEnabled })} testId="prop-text-shadow" />
+        {layer.shadowEnabled && (
+          <>
+            <ColorField value={layer.shadowColor} onChange={(shadowColor) => set({ shadowColor })} />
+            <div className="grid grid-cols-3 gap-2">
+              <NumberField label="Blur" value={layer.shadowBlur} min={0} max={100} onChange={(shadowBlur) => set({ shadowBlur })} />
+              <NumberField label="X" value={layer.shadowOffsetX} min={-100} max={100} onChange={(shadowOffsetX) => set({ shadowOffsetX })} />
+              <NumberField label="Y" value={layer.shadowOffsetY} min={-100} max={100} onChange={(shadowOffsetY) => set({ shadowOffsetY })} />
+            </div>
+          </>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+function ImageProperties({ layer }: { layer: ImageLayer }) {
+  const doc = useEditor((s) => s.doc);
+  const { updateLayer } = useEditor.getState();
+  return (
+    <Section title="Image">
+      <p className="text-[12px] text-gray-400">
+        Original size: {layer.naturalWidth} × {layer.naturalHeight}px
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        <Button size="sm" onClick={() => updateLayer(layer.id, resizeAroundCenter(layer, layer.naturalWidth, layer.naturalHeight))}>Original size</Button>
+        <Button
+          size="sm"
+          data-testid="image-fill-canvas"
+          onClick={() => {
+            const s = Math.max(doc.width / layer.naturalWidth, doc.height / layer.naturalHeight);
+            const w = Math.round(layer.naturalWidth * s);
+            const h = Math.round(layer.naturalHeight * s);
+            updateLayer(layer.id, { width: w, height: h, x: Math.round((doc.width - w) / 2), y: Math.round((doc.height - h) / 2), rotation: 0 });
+          }}
+        >
+          Fill canvas
+        </Button>
+      </div>
+    </Section>
+  );
+}
+
+function TimingProperties({ layer }: { layer: Layer }) {
+  const duration = useEditor((s) => s.doc.duration);
+  const fps = useEditor((s) => s.doc.fps);
+  const { updateLayer } = useEditor.getState();
+  const minLen = 1 / fps;
+  return (
+    <Section title="Timing" testId="timing-properties">
+      <div className="grid grid-cols-2 gap-2">
+        <NumberField
+          label="Start"
+          suffix="s"
+          value={layer.startTime}
+          min={0}
+          max={Math.max(0, layer.endTime - minLen)}
+          step={0.1}
+          precision={2}
+          onChange={(startTime) => updateLayer(layer.id, { startTime })}
+          testId="prop-start"
+        />
+        <NumberField
+          label="End"
+          suffix="s"
+          value={layer.endTime}
+          min={Math.min(duration, layer.startTime + minLen)}
+          max={duration}
+          step={0.1}
+          precision={2}
+          onChange={(endTime) => updateLayer(layer.id, { endTime })}
+          testId="prop-end"
+        />
+      </div>
+      <Button size="sm" className="w-full" onClick={() => updateLayer(layer.id, { startTime: 0, endTime: duration })}>
+        Span full duration
+      </Button>
+    </Section>
+  );
+}
+
+function PresetGrid({ value, onChange }: { value?: AnimationPreset; onChange: (p: AnimationPreset) => void }) {
+  return (
+    <div className="grid grid-cols-3 gap-1" data-testid="animation-presets">
+      {PRESET_ORDER.map((p) => (
+        <button
+          key={p}
+          type="button"
+          data-testid={`preset-${p}`}
+          aria-pressed={value === p}
+          title={PRESETS[p].description}
+          onClick={() => onChange(p)}
+          className={cx(
+            'h-8 truncate rounded border px-1 text-[11px] transition-colors',
+            value === p ? 'border-accent bg-accent/25 text-white' : 'border-edge bg-panel-2 text-gray-300 hover:border-gray-500 hover:text-white',
+          )}
+        >
+          {PRESETS[p].label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function AnimationProperties({ layer }: { layer: Layer }) {
+  const { updateAnimation, updateLayer } = useEditor.getState();
+  const a = layer.animation;
+  const lifetime = layer.endTime - layer.startTime - a.delay;
+  const category = presetCategory(a.preset);
+  const cycles = a.speed * lifetime;
+  const seamless = category !== 'periodic' || a.loop === 'once' || Math.abs(cycles - Math.round(cycles)) < 0.01;
+
+  return (
+    <Section title="Animation effect" testId="animation-properties">
+      <PresetGrid value={a.preset} onChange={(preset) => updateLayer(layer.id, { animation: presetSettings(preset, layer.endTime - layer.startTime) }, `preset:${layer.id}`)} />
+      {a.preset !== 'none' && (
+        <div className="space-y-2 pt-1">
+          <p className="text-[11px] text-gray-500">{PRESETS[a.preset].description}.</p>
+          <div className="grid grid-cols-2 gap-2">
+            <NumberField
+              label={category === 'periodic' ? 'Speed (cycles/s)' : 'Speed (1/duration)'}
+              value={a.speed}
+              min={0.05}
+              max={20}
+              step={0.1}
+              precision={3}
+              onChange={(speed) => updateAnimation(layer.id, { speed })}
+              testId="anim-speed"
+            />
+            <NumberField label="Delay" suffix="s" value={a.delay} min={0} max={Math.max(0, layer.endTime - layer.startTime)} step={0.1} precision={2} onChange={(delay) => updateAnimation(layer.id, { delay })} />
+          </div>
+          <SliderField label="Intensity" value={a.intensity} min={0} max={3} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(intensity) => updateAnimation(layer.id, { intensity })} testId="anim-intensity" />
+          <div className="grid grid-cols-2 gap-2">
+            <SelectField label="Easing" value={a.easing} testId="anim-easing" options={Object.entries(EASING_LABELS).map(([value, label]) => ({ value: value as keyof typeof EASING_LABELS, label }))} onChange={(easing) => updateAnimation(layer.id, { easing })} />
+            <SelectField label="Loop" value={a.loop} testId="anim-loop" options={Object.entries(LOOP_LABELS).map(([value, label]) => ({ value: value as keyof typeof LOOP_LABELS, label }))} onChange={(loop) => updateAnimation(layer.id, { loop })} />
+          </div>
+          {!seamless && (
+            <div className="flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">
+              <span>
+                {cycles.toFixed(2)} cycles — the GIF loop may jump.
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => updateAnimation(layer.id, { speed: fitSpeedToLifetime(a.speed, lifetime) })} data-testid="anim-fit-loop">
+                <Repeat size={12} /> Fit
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
