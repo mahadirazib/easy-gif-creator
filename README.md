@@ -17,6 +17,14 @@ A Photopea / Canva-style editor for **animated GIFs** that runs **100% in the br
 - **Animation presets**: None, Pulse, Bounce, Spin (CW/CCW), Blink, Slide In (←→↑↓), Zoom In, Zoom Out, Scale Up + Fade, Scale Down + Fade, Shake, Wiggle and Float.
   - Controls for speed, intensity, easing, loop mode (loop / once / ping-pong) and delay.
   - Looping presets automatically fit a whole number of cycles into the layer's lifetime, so the GIF loops seamlessly. A **Fit** button fixes it after edits.
+- **Resizing**:
+  - **Alt** grows or shrinks from the centre (both ways) instead of from the opposite side.
+  - **Shift** keeps the aspect ratio; **Shift+Alt** does both. Images and text keep their ratio on corner handles anyway.
+  - Pressing or releasing a modifier mid-drag applies immediately. Alt also draws new shapes out from their centre.
+  - **Multi-selection** shows one dashed bounding box with 8 handles that scales every selected layer together: sizes, spacing and text font sizes.
+    - Rotated layers keep their rotation.
+    - Selections with text or images keep proportions on corners.
+    - The same Alt / Shift rules apply, and one drag is one undo step.
 - **Gradient fills** for shapes and text: Solid, Linear or Radial, with 2–8 colour stops. Drag the stop markers, click the bar to add a stop, double-click a marker to remove it, and Reverse the gradient. The linear angle can be keyframed (e.g. 0° → 360° for a rotating gradient). On text, one gradient spans the whole text box; the outline stays a solid colour.
 - **Masks (track mattes)**: any layer can use another layer as its mask, either *Show inside* (crop a photo to a circle) or *Cut out* (punch text out of a shape).
   - The mask layer isn't drawn itself; its shape, opacity, fades, keyframes and preset all apply, so animated reveals work.
@@ -53,6 +61,7 @@ src/
   engine/
     animation.ts         Deterministic preset engine: computeAnimationState(layer, t)
     keyframes.ts         Keyframe tracks: resolveLayer(layer, t), colour interpolation, fadeFactor
+    transform.ts         Handle resizing (keep ratio / from centre) and group scaling
     gradient.ts          Gradient geometry (CSS-compatible angles), stop helpers, CSS previews
     renderer.ts          renderFrame(ctx, doc, t) — shared by preview and export
     shapes.ts text.ts    Shape paths and text layout/measurement
@@ -86,10 +95,11 @@ The first E2E run needs a browser: `npx playwright install chromium`.
 
 ## Tests
 
-- **Unit**: gradient geometry and stop helpers, mask bookkeeping (delete / duplicate), gradient and mask project round-trip and repair, keyframe evaluation (numbers, colours, hold, easing), auto-keying in the store, track removal, v1→v2 project migration, animation maths for every preset, easing, geometry and resize anchoring, snapping, frame timing, GIF encoding (verified with the built-in GIF parser), project round-trip and validation, and store actions (z-order, alignment, undo/redo, duplicate, duration changes).
+- **Unit**: resize maths (Alt from the centre, Shift ratio, rotated and scaled layers, group scaling), gradient geometry and stop helpers, mask bookkeeping (delete / duplicate), gradient and mask project round-trip and repair, keyframe evaluation (numbers, colours, hold, easing), auto-keying in the store, track removal, v1→v2 project migration, animation maths for every preset, easing, geometry and resize anchoring, snapping, frame timing, GIF encoding (verified with the built-in GIF parser), project round-trip and validation, and store actions (z-order, alignment, undo/redo, duplicate, duration changes).
 - **E2E** (real app in headless Chromium, failing on any console error), covering:
   - The full key scenario: a 500×500 doc with a dropped product background, a filled circle and an outlined ring, and "75% OFF" text centred with the alignment tools. It goes on to Right-click → Bring to Front, Pulse and Blink effects, a trimmed timeline bar and Play/Pause/Stop. Then it saves to `.json`, **reloads**, opens the file and checks that the document and canvas pixels are identical. Finally it exports a GIF and parses the bytes to check it's GIF89a at 500×500 with 45 frames, a 3.00s total duration, infinite looping and distinct frames, and that the browser can decode it.
   - Drag & drop, upload, background dialog, move with snap guides, resize, rotate, undo/redo, nudge, shape drawing, marquee selection, layer panel operations, in-place text editing, timeline windows, transparent and scaled export, export cancellation, invalid project files and layout overlap checks.
   - Keyframes: colour and scale animation built from the timeline dropdown and the ◇ toggles, keyframe drag, Hold easing, Delete, and double-click to add. The saved JSON and the exported GIF frames are checked too. Blink stacked with fade in/out is checked through canvas pixels.
+  - Scaling: Alt and Shift+Alt resize, Alt pressed mid-drag, and multi-selection scaling from the group box (corner, Alt, Shift+Alt, edge, undo, text + shape mix).
   - Gradients and masks: linear, angle, radial, stop add/remove/drag/undo, Reverse and a keyframed rotating gradient, all checked through canvas pixels, plus save and export. A red→blue text gradient. Masks covering Show inside and Cut out, the mask not being drawn, click-through, the selected-mask ghost, an animated (fading) mask in preview and in the GIF, and delete/undo.
   - Shortcuts: Space with a focused button, shortcuts after a dropdown, sliders keeping their arrow keys, typing in fields, copy/cut/paste, and the frame, zoom, z-order and dialog keys.

@@ -23,7 +23,10 @@ const SHORTCUTS: [string, string][] = [
   ['Alt+N', 'New document'],
   ['Ctrl + / - / 0 / 1', 'Zoom in / out / fit / 100%'],
   ['Shift (drag)', 'Constrain move, keep aspect ratio, snap rotation 15°'],
-  ['Alt (drag)', 'Disable snapping'],
+  ['Alt (resize / draw)', 'Grow or shrink from the centre (both ways)'],
+  ['Shift+Alt (resize)', 'From the centre, keeping the aspect ratio'],
+  ['Alt (move)', 'Disable snapping'],
+  ['Multi-select + handles', 'Scale all selected layers together'],
   ['Double-click text', 'Edit text in place'],
   ['?', 'This list'],
 ];

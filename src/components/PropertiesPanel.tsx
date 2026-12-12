@@ -76,6 +76,9 @@ function MultiProperties() {
     <>
       <Section title={`${selected.length} layers selected`}>
         <p className="text-[12px] text-gray-400">Use the alignment bar above the canvas to align the selected layers to the largest one — e.g. centre text inside a circle.</p>
+        <p className="text-[12px] text-gray-400">
+          Drag the handles of the dashed box to scale them all together. Hold <kbd className="text-gray-200">Alt</kbd> to scale from the centre, <kbd className="text-gray-200">Shift</kbd> to keep proportions.
+        </p>
       </Section>
       <Section title="Animation (all selected)">
         <PresetGrid value={selected.every((l) => l.animation.preset === selected[0]?.animation.preset) ? selected[0]?.animation.preset : undefined} onChange={applyPreset} />

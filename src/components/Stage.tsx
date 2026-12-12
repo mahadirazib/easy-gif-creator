@@ -13,32 +13,20 @@ import {
   normalizeRect,
   rectsIntersect,
   rotatePoint,
-  scaledBox,
   unionRects,
   type Point,
   type Rect,
 } from '../engine/geometry';
 import { snapRect, type Guide } from '../engine/snapping';
-import { measureText } from '../engine/text';
 import { hitsLayer } from '../engine/hitTest';
 import { resolveLayer } from '../engine/keyframes';
 import { layerBoxAt } from '../store/editorStore';
 import type { Layer, TextLayer } from '../types/document';
 import { cx } from './ui';
+import { groupKeepsRatio, modsFor, resizeRect, resizeScaled, scaleLayerToGroup, type ResizeHandle } from '../engine/transform';
 import { TextEditorOverlay } from './TextEditorOverlay';
 
 type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate';
-
-const HANDLE_DIRS: Record<Exclude<HandleId, 'rotate'>, [number, number]> = {
-  nw: [-1, -1],
-  n: [0, -1],
-  ne: [1, -1],
-  e: [1, 0],
-  se: [1, 1],
-  s: [0, 1],
-  sw: [-1, 1],
-  w: [-1, 0],
-};
 
 const HANDLE_CURSORS: Record<HandleId, string> = {
   nw: 'nwse-resize',
@@ -52,13 +40,17 @@ const HANDLE_CURSORS: Record<HandleId, string> = {
   rotate: 'grab',
 };
 
-const MIN_SIZE = 4;
 const SNAP_PX = 6;
+
+/** The parts of a pointer event the drag logic reads (so modifier key changes can replay it). */
+type PointerLike = { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean };
 
 type DragState =
   | { kind: 'move'; start: Point; origins: Map<string, { x: number; y: number }>; started: boolean; bounds: Rect; targets: Rect[] }
   | { kind: 'resize'; start: Point; layer: Layer; handle: Exclude<HandleId, 'rotate'>; started: boolean }
   | { kind: 'rotate'; start: Point; layer: Layer; startAngle: number; started: boolean }
+  /** Scaling a multi-selection by its combined bounding box. `layers` are resolved at the playhead. */
+  | { kind: 'groupResize'; start: Point; layers: Layer[]; bounds: Rect; handle: ResizeHandle; ratioByDefault: boolean; started: boolean }
   | { kind: 'marquee'; start: Point; additive: boolean; base: string[] }
   | { kind: 'draw'; start: Point };
 
@@ -77,6 +69,8 @@ export function Stage() {
   const boardRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const lastPointer = useRef<{ clientX: number; clientY: number } | null>(null);
+  const pointerMoveRef = useRef<(e: PointerLike) => void>(() => {});
 
   const [imageTick, setImageTick] = useState(0);
   const [guides, setGuides] = useState<Guide[]>([]);
@@ -194,6 +188,24 @@ export function Stage() {
     }
 
     const handleEl = target.closest('[data-handle]');
+    if (handleEl && handleEl.hasAttribute('data-group')) {
+      const t = state.currentTime;
+      const raws = state.doc.layers.filter((l) => state.selectedIds.includes(l.id) && !l.locked);
+      const bounds = unionRects(raws.map((l) => layerAABB(layerBoxAt(l, t))));
+      if (raws.length && bounds && bounds.width > 0 && bounds.height > 0) {
+        const layers = raws.map((l) => resolveLayer(l, t));
+        dragRef.current = {
+          kind: 'groupResize',
+          start: p,
+          layers,
+          bounds,
+          handle: handleEl.getAttribute('data-handle') as ResizeHandle,
+          ratioByDefault: groupKeepsRatio(layers),
+          started: false,
+        };
+        return;
+      }
+    }
     if (handleEl && state.selectedIds.length === 1) {
       const raw = state.doc.layers.find((l) => l.id === state.selectedIds[0]);
       // Transform what's on screen now (keyframed values at the playhead).
@@ -243,8 +255,9 @@ export function Stage() {
     dragRef.current = { kind: 'marquee', start: p, additive, base: additive ? state.selectedIds : [] };
   };
 
-  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const onPointerMove = (e: PointerLike) => {
     const drag = dragRef.current;
+    lastPointer.current = { clientX: e.clientX, clientY: e.clientY };
     const p = toDoc(e.clientX, e.clientY);
     if (!drag) {
       const hit = useEditor.getState().tool === 'select' ? hitTest(p) : null;
@@ -291,7 +304,20 @@ export function Stage() {
           drag.started = true;
           state.pushHistory();
         }
-        state.updateLayer(drag.layer.id, resizeScaled(drag.layer, drag.handle, p, e.shiftKey), false);
+        // Shift: keep ratio · Alt: grow/shrink around the centre (both: proportional from the centre).
+        state.updateLayer(drag.layer.id, resizeScaled(drag.layer, drag.handle, p, modsFor(e.shiftKey, e.altKey)), false);
+        break;
+      }
+      case 'groupResize': {
+        if (!drag.started) {
+          if (!moved) return;
+          drag.started = true;
+          state.pushHistory();
+        }
+        const to = resizeRect(drag.bounds, drag.handle, p, modsFor(e.shiftKey, e.altKey, drag.ratioByDefault));
+        const patches: Record<string, Partial<Layer>> = {};
+        for (const l of drag.layers) patches[l.id] = scaleLayerToGroup(l, drag.bounds, to);
+        state.updateLayers(patches, false);
         break;
       }
       case 'rotate': {
@@ -320,21 +346,38 @@ export function Stage() {
         break;
       }
       case 'draw': {
-        let r = normalizeRect(drag.start, p);
-        if (e.shiftKey) {
-          const s = Math.max(r.width, r.height);
-          r = {
-            x: p.x < drag.start.x ? drag.start.x - s : drag.start.x,
-            y: p.y < drag.start.y ? drag.start.y - s : drag.start.y,
-            width: s,
-            height: s,
-          };
-        }
+        // Shift: square · Alt: drawn out from the press point as the centre.
+        let hw = Math.abs(p.x - drag.start.x);
+        let hh = Math.abs(p.y - drag.start.y);
+        if (e.shiftKey) hw = hh = Math.max(hw, hh);
+        const r = e.altKey
+          ? { x: drag.start.x - hw, y: drag.start.y - hh, width: hw * 2, height: hh * 2 }
+          : { x: p.x < drag.start.x ? drag.start.x - hw : drag.start.x, y: p.y < drag.start.y ? drag.start.y - hh : drag.start.y, width: hw, height: hh };
         setDrawRect(r);
         break;
       }
     }
   };
+
+  pointerMoveRef.current = onPointerMove;
+
+  // Pressing / releasing Shift or Alt mid-drag applies immediately, without moving the mouse.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Shift' && e.key !== 'Alt') return;
+      // A lone Alt release would focus the browser menu (Windows) — not wanted while transforming.
+      if (e.key === 'Alt' && e.type === 'keyup' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
+      if (!dragRef.current || !lastPointer.current) return;
+      if (e.key === 'Alt') e.preventDefault();
+      pointerMoveRef.current({ ...lastPointer.current, shiftKey: e.shiftKey, altKey: e.altKey });
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+    };
+  }, []);
 
   const endDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
@@ -410,6 +453,9 @@ export function Stage() {
   const selected = doc.layers.filter((l) => selectedIds.includes(l.id)).map((l) => layerBoxAt(l, currentTime));
   const single = selected.length === 1 ? selected[0] : null;
   const showHandles = !!single && !single.locked && !isPlaying && editingTextId !== single.id;
+  // Multi-selection: one bounding box with handles scales everything together.
+  const unlocked = selected.filter((l) => !l.locked);
+  const groupBounds = selected.length > 1 && unlocked.length > 0 && !isPlaying ? unionRects(unlocked.map((l) => layerAABB(l))) : null;
   const hoveredRaw = hoverId && !selectedIds.includes(hoverId) ? doc.layers.find((l) => l.id === hoverId) : null;
   const hovered = hoveredRaw ? layerBoxAt(hoveredRaw, currentTime) : null;
   const editingRaw = editingTextId ? doc.layers.find((l) => l.id === editingTextId && l.type === 'text') : undefined;
@@ -461,6 +507,7 @@ export function Stage() {
               />
             ))}
             {showHandles && single && <Handles layer={single} zoom={zoom} />}
+            {groupBounds && <GroupHandles bounds={groupBounds} zoom={zoom} />}
             {guides.map((g, i) =>
               g.orientation === 'vertical' ? (
                 <line key={i} data-testid="snap-guide" x1={g.position * zoom} x2={g.position * zoom} y1={g.start * zoom - 8} y2={g.end * zoom + 8} stroke="#ec4899" strokeWidth={1} />
@@ -579,77 +626,46 @@ function Handles({ layer, zoom }: { layer: Layer; zoom: number }) {
   );
 }
 
-/** Resize for a layer with a static `scale`: works on the on-screen box, then converts back. */
-export function resizeScaled(orig: Layer, handle: Exclude<HandleId, 'rotate'>, p: Point, shift: boolean): Partial<Layer> {
-  const s = orig.scale || 1;
-  if (s === 1) return resizeLayer(orig, handle, p, shift);
-  const box = scaledBox(orig, s);
-  const eff = (orig.type === 'text' ? { ...box, fontSize: orig.fontSize * s, strokeWidth: orig.strokeWidth * s } : box) as Layer;
-  const r = resizeLayer(eff, handle, p, shift);
-  const cx = r.x! + r.width! / 2;
-  const cy = r.y! + r.height! / 2;
-  if (orig.type === 'text') {
-    const fontSize = Math.max(4, Math.round(((r as Partial<TextLayer>).fontSize! / s) * 10) / 10);
-    const size = measureText({ ...orig, fontSize });
-    return { fontSize, width: size.width, height: size.height, x: round2(cx - size.width / 2), y: round2(cy - size.height / 2) } as Partial<TextLayer>;
-  }
-  const w = r.width! / s;
-  const h = r.height! / s;
-  return { width: round2(w), height: round2(h), x: round2(cx - w / 2), y: round2(cy - h / 2) };
-}
-
-/** Computes the new geometry when dragging a resize handle (keeps the opposite edge fixed). */
-export function resizeLayer(orig: Layer, handle: Exclude<HandleId, 'rotate'>, p: Point, shift: boolean): Partial<Layer> {
-  const [sx, sy] = HANDLE_DIRS[handle];
-  const c = boxCenter(orig);
-  const pl = rotatePoint(p, c, -orig.rotation);
-  let l = orig.x;
-  let r = orig.x + orig.width;
-  let t = orig.y;
-  let b = orig.y + orig.height;
-  if (sx === 1) r = Math.max(pl.x, l + MIN_SIZE);
-  if (sx === -1) l = Math.min(pl.x, r - MIN_SIZE);
-  if (sy === 1) b = Math.max(pl.y, t + MIN_SIZE);
-  if (sy === -1) t = Math.min(pl.y, b - MIN_SIZE);
-
-  const corner = sx !== 0 && sy !== 0;
-  const keepRatio = corner && (orig.type === 'image' || orig.type === 'text' ? !shift : shift);
-  let w = r - l;
-  let h = b - t;
-  let patch: Partial<Layer> = {};
-
-  if (orig.type === 'text') {
-    const k = Math.max(w / orig.width, h / orig.height);
-    const fontSize = Math.max(4, Math.round(orig.fontSize * k * 10) / 10);
-    const size = measureText({ ...orig, fontSize });
-    w = size.width;
-    h = size.height;
-    patch = { fontSize } as Partial<TextLayer>;
-  } else if (keepRatio) {
-    const k = Math.max(w / orig.width, h / orig.height);
-    w = Math.max(MIN_SIZE, orig.width * k);
-    h = Math.max(MIN_SIZE, orig.height * k);
-  }
-  if (sx === 1) r = l + w;
-  else if (sx === -1) l = r - w;
-  else {
-    l = c.x - w / 2;
-    r = c.x + w / 2;
-  }
-  if (sy === 1) b = t + h;
-  else if (sy === -1) t = b - h;
-  else {
-    t = c.y - h / 2;
-    b = c.y + h / 2;
-  }
-  const centerWorld = rotatePoint({ x: (l + r) / 2, y: (t + b) / 2 }, c, orig.rotation);
-  return {
-    ...patch,
-    width: round2(w),
-    height: round2(h),
-    x: round2(centerWorld.x - w / 2),
-    y: round2(centerWorld.y - h / 2),
+/** Bounding box + 8 handles for scaling a multi-selection together (no rotation handle). */
+function GroupHandles({ bounds, zoom }: { bounds: Rect; zoom: number }) {
+  const x0 = bounds.x * zoom;
+  const y0 = bounds.y * zoom;
+  const x1 = (bounds.x + bounds.width) * zoom;
+  const y1 = (bounds.y + bounds.height) * zoom;
+  const xm = (x0 + x1) / 2;
+  const ym = (y0 + y1) / 2;
+  const pos: Record<ResizeHandle, Point> = {
+    nw: { x: x0, y: y0 },
+    n: { x: xm, y: y0 },
+    ne: { x: x1, y: y0 },
+    e: { x: x1, y: ym },
+    se: { x: x1, y: y1 },
+    s: { x: xm, y: y1 },
+    sw: { x: x0, y: y1 },
+    w: { x: x0, y: ym },
   };
+  return (
+    <g data-testid="group-bounds" data-x={bounds.x} data-y={bounds.y} data-width={bounds.width} data-height={bounds.height}>
+      <rect x={x0} y={y0} width={x1 - x0} height={y1 - y0} fill="none" stroke="#6366f1" strokeWidth={1} strokeDasharray="5 3" />
+      {(Object.keys(pos) as ResizeHandle[]).map((h) => (
+        <rect
+          key={h}
+          data-handle={h}
+          data-group=""
+          data-testid={`group-handle-${h}`}
+          x={pos[h].x - 4.5}
+          y={pos[h].y - 4.5}
+          width={9}
+          height={9}
+          rx={1.5}
+          fill="#fff"
+          stroke="#6366f1"
+          strokeWidth={1.5}
+          style={{ pointerEvents: 'all', cursor: HANDLE_CURSORS[h] }}
+        />
+      ))}
+    </g>
+  );
 }
 
 function round2(n: number): number {
