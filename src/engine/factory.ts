@@ -70,11 +70,15 @@ function base(doc: GifDocument, name: string): Omit<Layer, 'type'> {
     height: 100,
     rotation: 0,
     opacity: 1,
+    scale: 1,
     visible: true,
     locked: false,
     startTime: 0,
     endTime: doc.duration,
+    fadeIn: 0,
+    fadeOut: 0,
     animation: defaultAnimation(),
+    keyframes: {},
   };
 }
 
@@ -187,11 +191,10 @@ export function cloneLayer(layer: Layer, doc: GifDocument, offset = 12): Layer {
   let i = 2;
   const names = new Set(doc.layers.map((l) => l.name));
   while (names.has(name)) name = `${copyName} ${i++}`;
-  return {
-    ...structuredClone(layer),
-    id: newId(),
-    name,
-    x: layer.x + offset,
-    y: layer.y + offset,
-  } as Layer;
+  const copy = structuredClone(layer);
+  for (const prop of ['x', 'y'] as const) {
+    copy.keyframes[prop] = copy.keyframes[prop]?.map((k) => ({ ...k, value: (k.value as number) + offset }));
+    if (!copy.keyframes[prop]) delete copy.keyframes[prop];
+  }
+  return { ...copy, id: newId(), name, x: layer.x + offset, y: layer.y + offset } as Layer;
 }

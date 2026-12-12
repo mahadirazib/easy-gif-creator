@@ -29,7 +29,7 @@ describe('project serialization', () => {
   it('writes a self-describing envelope', () => {
     const json = JSON.parse(serializeProject(sampleDoc()));
     expect(json.app).toBe('easy-gif-creator');
-    expect(json.version).toBe(1);
+    expect(json.version).toBe(2);
     expect(typeof json.savedAt).toBe('string');
     expect(json.document.layers).toHaveLength(4);
   });

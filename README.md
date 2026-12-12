@@ -14,13 +14,20 @@ A Photopea / Canva-style editor for **animated GIFs** that runs **100% in the br
 - **Properties**: X / Y / W / H, rotation and opacity.
   - Shapes: fill with a **No fill (transparent)** toggle, stroke colour and width, corner radius, points and sides.
   - Text: content, font, size, weight, italic, colour, alignment, line height, letter spacing, outline and shadow.
-- **Animation presets**: None, Pulse, Bounce, Spin (CW/CCW), Fade In, Fade Out, Blink, Slide In (←→↑↓), Zoom In, Zoom Out, Shake, Wiggle and Float.
+- **Animation presets**: None, Pulse, Bounce, Spin (CW/CCW), Blink, Slide In (←→↑↓), Zoom In, Zoom Out, Scale Up + Fade, Scale Down + Fade, Shake, Wiggle and Float.
   - Controls for speed, intensity, easing, loop mode (loop / once / ping-pong) and delay.
   - Looping presets automatically fit a whole number of cycles into the layer's lifetime, so the GIF loops seamlessly. A **Fit** button fixes it after edits.
+- **Fade in / out** per layer (seconds from the layer's start and end), independent of presets, so they stack: for example Blink with a fade in and a fade out. Set them in *Timing & fades* or in the layer's expanded timeline row. The bars show the fades as gradients.
+- **Keyframes** for X, Y, Scale, Rotation, Opacity, and for colours and stroke widths (shape fill and stroke, text colour and outline). Colours interpolate smoothly. Each keyframe has its own easing, including *Hold* for a step change.
+  - Add keyframes with the ◇ diamond next to a property, or expand a layer in the timeline (▸) and pick **+ Add keyframe…**.
+  - Once a property is animated, any change to it (fields, or dragging on the canvas) writes a keyframe at the playhead, After Effects style.
+  - In the timeline, click a diamond to select it and jump to it; drag it to retime; double-click a track to add one; press Delete to remove it. ✕ stops animating that property and keeps its current value.
+  - Keyframe times are relative to the layer, so they move with its bar. Trimming the bar's start leaves them in place.
+  - Keyframes stack with presets: positions and rotation add, while scale and opacity multiply.
 - **Timeline**: duration (0.5–15s) and FPS (5–30) settings, plus Play/Pause, Stop (back to frame 0), a Loop toggle and a scrubbable ruler. Per-layer bars can be dragged, and their edges trimmed, to set start and end times (snapped to frames).
 - **Save / Open project (`.json`)**: a self-contained file with images embedded as data URLs. Opening validates the file and fills in defaults for missing fields.
 - **Export GIF**: choose the frame rate, quality, loop (forever / once / N times), output size and file name. It shows a progress bar and has a cancel button. Encoding runs in a **Web Worker**, and transparent backgrounds export as real GIF transparency.
-- **Undo / redo** and keyboard shortcuts (press `?` in the app to see them).
+- **Undo / redo** and keyboard shortcuts (press `?` in the app to see them). These include copy/cut/paste of layers, frame stepping (`,` `.` `←` `→`, with Shift for 10 frames, plus Home and End), and Space for play/pause even when a button or dropdown has focus. Esc leaves a text field.
 
 ## Tech stack
 
@@ -40,6 +47,7 @@ src/
   types/document.ts      Serializable document model (layers, background, timeline)
   engine/
     animation.ts         Deterministic preset engine: computeAnimationState(layer, t)
+    keyframes.ts         Keyframe tracks: resolveLayer(layer, t), colour interpolation, fadeFactor
     renderer.ts          renderFrame(ctx, doc, t) — shared by preview and export
     shapes.ts text.ts    Shape paths and text layout/measurement
     geometry.ts snapping.ts hitTest.ts   Transforms, snap guides, path-accurate picking
@@ -72,7 +80,9 @@ The first E2E run needs a browser: `npx playwright install chromium`.
 
 ## Tests
 
-- **Unit**: animation maths for every preset, easing, geometry and resize anchoring, snapping, frame timing, GIF encoding (verified with the built-in GIF parser), project round-trip and validation, and store actions (z-order, alignment, undo/redo, duplicate, duration changes).
+- **Unit**: keyframe evaluation (numbers, colours, hold, easing), auto-keying in the store, track removal, v1→v2 project migration, animation maths for every preset, easing, geometry and resize anchoring, snapping, frame timing, GIF encoding (verified with the built-in GIF parser), project round-trip and validation, and store actions (z-order, alignment, undo/redo, duplicate, duration changes).
 - **E2E** (real app in headless Chromium, failing on any console error), covering:
   - The full key scenario: a 500×500 doc with a dropped product background, a filled circle and an outlined ring, and "75% OFF" text centred with the alignment tools. It goes on to Right-click → Bring to Front, Pulse and Blink effects, a trimmed timeline bar and Play/Pause/Stop. Then it saves to `.json`, **reloads**, opens the file and checks that the document and canvas pixels are identical. Finally it exports a GIF and parses the bytes to check it's GIF89a at 500×500 with 45 frames, a 3.00s total duration, infinite looping and distinct frames, and that the browser can decode it.
   - Drag & drop, upload, background dialog, move with snap guides, resize, rotate, undo/redo, nudge, shape drawing, marquee selection, layer panel operations, in-place text editing, timeline windows, transparent and scaled export, export cancellation, invalid project files and layout overlap checks.
+  - Keyframes: colour and scale animation built from the timeline dropdown and the ◇ toggles, keyframe drag, Hold easing, Delete, and double-click to add. The saved JSON and the exported GIF frames are checked too. Blink stacked with fade in/out is checked through canvas pixels.
+  - Shortcuts: Space with a focused button, shortcuts after a dropdown, sliders keeping their arrow keys, typing in fields, copy/cut/paste, and the frame, zoom, z-order and dialog keys.

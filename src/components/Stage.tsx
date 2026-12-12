@@ -13,6 +13,7 @@ import {
   normalizeRect,
   rectsIntersect,
   rotatePoint,
+  scaledBox,
   unionRects,
   type Point,
   type Rect,
@@ -20,6 +21,8 @@ import {
 import { snapRect, type Guide } from '../engine/snapping';
 import { measureText } from '../engine/text';
 import { hitsLayer } from '../engine/hitTest';
+import { resolveLayer } from '../engine/keyframes';
+import { layerBoxAt } from '../store/editorStore';
 import type { Layer, TextLayer } from '../types/document';
 import { cx } from './ui';
 import { TextEditorOverlay } from './TextEditorOverlay';
@@ -143,7 +146,7 @@ export function Stage() {
       for (let i = d.layers.length - 1; i >= 0; i--) {
         const l = d.layers[i];
         if (!l.visible || (!includeLocked && l.locked) || !isLayerActive(l, t)) continue;
-        if (hitsLayer(l, p, tol)) return l;
+        if (hitsLayer(layerBoxAt(l, t), p, tol)) return l;
       }
       return null;
     },
@@ -185,7 +188,9 @@ export function Stage() {
 
     const handleEl = target.closest('[data-handle]');
     if (handleEl && state.selectedIds.length === 1) {
-      const layer = state.doc.layers.find((l) => l.id === state.selectedIds[0]);
+      const raw = state.doc.layers.find((l) => l.id === state.selectedIds[0]);
+      // Transform what's on screen now (keyframed values at the playhead).
+      const layer = raw && resolveLayer(raw, state.currentTime);
       if (layer && !layer.locked) {
         const handle = handleEl.getAttribute('data-handle') as HandleId;
         if (handle === 'rotate') {
@@ -216,9 +221,9 @@ export function Stage() {
         kind: 'move',
         start: p,
         started: false,
-        origins: new Map(moving.map((l) => [l.id, { x: l.x, y: l.y }])),
-        bounds: unionRects(moving.map(layerAABB))!,
-        targets: state.doc.layers.filter((l) => !ids.includes(l.id) && l.visible && isLayerActive(l, t)).map(layerAABB),
+        origins: new Map(moving.map((l) => [l.id, resolveLayer(l, t)]).map(([id, r]) => [id as string, { x: (r as Layer).x, y: (r as Layer).y }])),
+        bounds: unionRects(moving.map((l) => layerAABB(layerBoxAt(l, t))))!,
+        targets: state.doc.layers.filter((l) => !ids.includes(l.id) && l.visible && isLayerActive(l, t)).map((l) => layerAABB(layerBoxAt(l, t))),
       };
       return;
     }
@@ -276,7 +281,7 @@ export function Stage() {
           drag.started = true;
           state.pushHistory();
         }
-        state.updateLayer(drag.layer.id, resizeLayer(drag.layer, drag.handle, p, e.shiftKey), false);
+        state.updateLayer(drag.layer.id, resizeScaled(drag.layer, drag.handle, p, e.shiftKey), false);
         break;
       }
       case 'rotate': {
@@ -299,7 +304,7 @@ export function Stage() {
         const r = normalizeRect(drag.start, p);
         setMarquee(r);
         const t = state.currentTime;
-        const hits = state.doc.layers.filter((l) => l.visible && !l.locked && isLayerActive(l, t) && rectsIntersect(layerAABB(l), r)).map((l) => l.id);
+        const hits = state.doc.layers.filter((l) => l.visible && !l.locked && isLayerActive(l, t) && rectsIntersect(layerAABB(layerBoxAt(l, t)), r)).map((l) => l.id);
         state.select([...new Set([...drag.base, ...hits])]);
         break;
       }
@@ -390,11 +395,14 @@ export function Stage() {
   };
 
   // ---- overlay geometry -------------------------------------------------------------------
-  const selected = doc.layers.filter((l) => selectedIds.includes(l.id));
+  // Outlines follow keyframed position/scale at the playhead.
+  const selected = doc.layers.filter((l) => selectedIds.includes(l.id)).map((l) => layerBoxAt(l, currentTime));
   const single = selected.length === 1 ? selected[0] : null;
   const showHandles = !!single && !single.locked && !isPlaying && editingTextId !== single.id;
-  const hovered = hoverId && !selectedIds.includes(hoverId) ? doc.layers.find((l) => l.id === hoverId) : null;
-  const editingLayer = editingTextId ? (doc.layers.find((l) => l.id === editingTextId && l.type === 'text') as TextLayer | undefined) : undefined;
+  const hoveredRaw = hoverId && !selectedIds.includes(hoverId) ? doc.layers.find((l) => l.id === hoverId) : null;
+  const hovered = hoveredRaw ? layerBoxAt(hoveredRaw, currentTime) : null;
+  const editingRaw = editingTextId ? doc.layers.find((l) => l.id === editingTextId && l.type === 'text') : undefined;
+  const editingLayer = editingRaw ? (resolveLayer(editingRaw, currentTime) as TextLayer) : undefined;
 
   const W = doc.width * zoom;
   const H = doc.height * zoom;
@@ -558,6 +566,25 @@ function Handles({ layer, zoom }: { layer: Layer; zoom: number }) {
       ))}
     </g>
   );
+}
+
+/** Resize for a layer with a static `scale`: works on the on-screen box, then converts back. */
+export function resizeScaled(orig: Layer, handle: Exclude<HandleId, 'rotate'>, p: Point, shift: boolean): Partial<Layer> {
+  const s = orig.scale || 1;
+  if (s === 1) return resizeLayer(orig, handle, p, shift);
+  const box = scaledBox(orig, s);
+  const eff = (orig.type === 'text' ? { ...box, fontSize: orig.fontSize * s, strokeWidth: orig.strokeWidth * s } : box) as Layer;
+  const r = resizeLayer(eff, handle, p, shift);
+  const cx = r.x! + r.width! / 2;
+  const cy = r.y! + r.height! / 2;
+  if (orig.type === 'text') {
+    const fontSize = Math.max(4, Math.round(((r as Partial<TextLayer>).fontSize! / s) * 10) / 10);
+    const size = measureText({ ...orig, fontSize });
+    return { fontSize, width: size.width, height: size.height, x: round2(cx - size.width / 2), y: round2(cy - size.height / 2) } as Partial<TextLayer>;
+  }
+  const w = r.width! / s;
+  const h = r.height! / s;
+  return { width: round2(w), height: round2(h), x: round2(cx - w / 2), y: round2(cy - h / 2) };
 }
 
 /** Computes the new geometry when dragging a resize handle (keeps the opposite edge fixed). */

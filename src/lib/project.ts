@@ -5,6 +5,10 @@ import type {
   Easing,
   GifDocument,
   ImageLayer,
+  Keyframe,
+  KeyframeEasing,
+  KeyframeTracks,
+  KeyProp,
   Layer,
   LoopMode,
   ProjectFile,
@@ -14,10 +18,11 @@ import type {
 } from '../types/document';
 import { PRESETS, defaultAnimation } from '../engine/animation';
 import { EASINGS } from '../engine/easing';
+import { KEY_PROPS_BY_TYPE, KEY_PROP_META, newKeyframeId, sortTrack } from '../engine/keyframes';
 import { SHAPE_LABELS } from '../engine/shapes';
 import { DEFAULT_DURATION, DEFAULT_FPS, FONT_FAMILIES, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, newId } from '../engine/factory';
 
-export const PROJECT_VERSION = 1;
+export const PROJECT_VERSION = 2;
 export const PROJECT_APP = 'easy-gif-creator';
 
 export class ProjectError extends Error {}
@@ -88,6 +93,30 @@ function normalizeBackground(b: unknown): Background {
   };
 }
 
+function normalizeKeyframes(k: unknown, type: Layer['type']): KeyframeTracks {
+  const out: KeyframeTracks = {};
+  if (!isObj(k)) return out;
+  const easings = [...Object.keys(EASINGS), 'hold'] as KeyframeEasing[];
+  for (const prop of KEY_PROPS_BY_TYPE[type]) {
+    const raw = k[prop];
+    if (!Array.isArray(raw)) continue;
+    const isColor = KEY_PROP_META[prop as KeyProp].kind === 'color';
+    const track: Keyframe[] = [];
+    const ids = new Set<string>();
+    for (const kf of raw) {
+      if (!isObj(kf) || typeof kf.time !== 'number' || !Number.isFinite(kf.time)) continue;
+      const value = isColor ? (typeof kf.value === 'string' && kf.value ? kf.value : null) : typeof kf.value === 'number' && Number.isFinite(kf.value) ? kf.value : null;
+      if (value === null) continue;
+      let id = typeof kf.id === 'string' && kf.id ? kf.id : newKeyframeId();
+      if (ids.has(id)) id = newKeyframeId();
+      ids.add(id);
+      track.push({ id, time: kf.time, value, easing: oneOf(kf.easing, easings, 'easeInOut') });
+    }
+    if (track.length) out[prop] = sortTrack(track);
+  }
+  return out;
+}
+
 function normalizeAnimation(a: unknown): AnimationSettings {
   const o = isObj(a) ? a : {};
   const def = defaultAnimation();
@@ -107,6 +136,11 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
   if (type !== 'shape' && type !== 'text' && type !== 'image') return null;
   const startTime = clampNum(num(l.startTime, 0), 0, duration);
   const endTime = clampNum(num(l.endTime, duration), startTime, duration);
+  // v1 projects had Fade In / Fade Out as presets; they're now per-layer fades.
+  const rawAnim = isObj(l.animation) ? l.animation : {};
+  const legacyFade = rawAnim.preset === 'fadeIn' || rawAnim.preset === 'fadeOut' ? rawAnim.preset : null;
+  const legacyFadeSecs = legacyFade ? 1 / clampNum(num(rawAnim.speed, 1), 0.05, 20) : 0;
+  const animation = normalizeAnimation(legacyFade ? { ...rawAnim, preset: 'none' } : rawAnim);
   const baseLayer = {
     id: typeof l.id === 'string' && l.id ? l.id : newId(),
     name: str(l.name, type),
@@ -116,11 +150,15 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
     height: Math.max(1, num(l.height, 100)),
     rotation: num(l.rotation, 0),
     opacity: clampNum(num(l.opacity, 1), 0, 1),
+    scale: clampNum(num(l.scale, 1), 0, 100),
     visible: bool(l.visible, true),
     locked: bool(l.locked, false),
     startTime,
     endTime: endTime > startTime ? endTime : duration,
-    animation: normalizeAnimation(l.animation),
+    fadeIn: clampNum(num(l.fadeIn, legacyFade === 'fadeIn' ? legacyFadeSecs : 0), 0, MAX_DURATION),
+    fadeOut: clampNum(num(l.fadeOut, legacyFade === 'fadeOut' ? legacyFadeSecs : 0), 0, MAX_DURATION),
+    animation,
+    keyframes: normalizeKeyframes(l.keyframes, type),
   };
   if (type === 'shape') {
     const shape: ShapeLayer = {

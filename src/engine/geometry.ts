@@ -29,6 +29,15 @@ export function rotatePoint(p: Point, center: Point, deg: number): Point {
   return { x: center.x + dx * cos - dy * sin, y: center.y + dx * sin + dy * cos };
 }
 
+/** A box scaled uniformly about its centre (what a layer with `scale` occupies on screen). */
+export function scaledBox<T extends Box>(b: T, scale: number): T {
+  if (scale === 1) return b;
+  const c = boxCenter(b);
+  const width = b.width * scale;
+  const height = b.height * scale;
+  return { ...b, x: c.x - width / 2, y: c.y - height / 2, width, height };
+}
+
 /** The four corners of a rotated box, clockwise from top-left. */
 export function boxCorners(b: Box): Point[] {
   const c = boxCenter(b);

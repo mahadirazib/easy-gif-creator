@@ -60,6 +60,7 @@ export function NumberField({
   disabled,
   testId,
   className,
+  labelExtra,
 }: {
   value: number;
   onChange: (v: number) => void;
@@ -72,6 +73,8 @@ export function NumberField({
   disabled?: boolean;
   testId?: string;
   className?: string;
+  /** Rendered at the end of the label row (e.g. a keyframe toggle). */
+  labelExtra?: ReactNode;
 }) {
   const id = useId();
   const format = (v: number) => (Number.isFinite(v) ? String(Number(v.toFixed(precision))) : '');
@@ -100,10 +103,11 @@ export function NumberField({
 
   return (
     <div className={cx('min-w-0', className)}>
-      {label && (
-        <Label htmlFor={id} className="mb-0.5">
-          {label}
-        </Label>
+      {(label || labelExtra) && (
+        <div className="mb-0.5 flex h-4 items-center justify-between gap-1">
+          <Label htmlFor={id}>{label}</Label>
+          {labelExtra}
+        </div>
       )}
       <div className="relative">
         <input
@@ -153,12 +157,14 @@ export function ColorField({
   label,
   disabled,
   testId,
+  labelExtra,
 }: {
   value: string;
   onChange: (v: string) => void;
   label?: string;
   disabled?: boolean;
   testId?: string;
+  labelExtra?: ReactNode;
 }) {
   const id = useId();
   const [text, setText] = useState(value);
@@ -169,10 +175,11 @@ export function ColorField({
   }
   return (
     <div className="min-w-0">
-      {label && (
-        <Label htmlFor={id} className="mb-0.5">
-          {label}
-        </Label>
+      {(label || labelExtra) && (
+        <div className="mb-0.5 flex h-4 items-center justify-between gap-1">
+          <Label htmlFor={id}>{label}</Label>
+          {labelExtra}
+        </div>
       )}
       <div className={cx('flex items-center gap-1.5', disabled && 'opacity-50')}>
         <input

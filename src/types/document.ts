@@ -22,9 +22,9 @@ export type AnimationPreset =
   | 'bounce'
   | 'spin'
   | 'spinReverse'
-  | 'fadeIn'
-  | 'fadeOut'
   | 'blink'
+  | 'scaleUpFade'
+  | 'scaleDownFade'
   | 'slideInLeft'
   | 'slideInRight'
   | 'slideInTop'
@@ -58,6 +58,33 @@ export interface AnimationSettings {
   delay: number;
 }
 
+/** Keyframe easing: how the value travels from this keyframe to the next. */
+export type KeyframeEasing = Easing | 'hold';
+
+/** Properties that can be animated with keyframes. */
+export type KeyProp =
+  | 'x'
+  | 'y'
+  | 'scale'
+  | 'rotation'
+  | 'opacity'
+  | 'fill'
+  | 'stroke'
+  | 'strokeWidth'
+  | 'color'
+  | 'strokeColor';
+
+export interface Keyframe {
+  id: string;
+  /** Seconds, relative to the layer's startTime (keyframes move with the layer). */
+  time: number;
+  /** Number for numeric props, CSS colour string for colour props. */
+  value: number | string;
+  easing: KeyframeEasing;
+}
+
+export type KeyframeTracks = Partial<Record<KeyProp, Keyframe[]>>;
+
 export interface BaseLayer {
   id: string;
   name: string;
@@ -71,12 +98,19 @@ export interface BaseLayer {
   rotation: number;
   /** 0..1 */
   opacity: number;
+  /** Uniform scale around the centre (1 = 100%). */
+  scale: number;
   visible: boolean;
   locked: boolean;
   /** Seconds — the layer is shown while startTime <= t < endTime. */
   startTime: number;
   endTime: number;
+  /** Seconds of fade-in after startTime / fade-out before endTime (0 = none). Stacks with the preset. */
+  fadeIn: number;
+  fadeOut: number;
   animation: AnimationSettings;
+  /** Keyframed properties override the static value of that property. */
+  keyframes: KeyframeTracks;
 }
 
 export interface ShapeLayer extends BaseLayer {

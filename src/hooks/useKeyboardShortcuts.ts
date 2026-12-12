@@ -1,81 +1,67 @@
 import { useEffect } from 'react';
 import { useEditor } from '../store/editorStore';
 import { saveProject } from '../store/actions';
+import { cloneLayer } from '../engine/factory';
+import type { Layer } from '../types/document';
 
-function isTyping(target: EventTarget | null): boolean {
+type FocusKind = 'text' | 'control' | 'button' | 'none';
+
+/** What kind of element has keyboard focus — decides which keys it owns. */
+function focusKind(target: EventTarget | null): FocusKind {
   const el = target as HTMLElement | null;
-  if (!el) return false;
-  const tag = el.tagName;
-  if (tag === 'TEXTAREA' || el.isContentEditable) return true;
-  if (tag === 'INPUT') {
+  if (!el || el === document.body) return 'none';
+  if (el.isContentEditable || el.tagName === 'TEXTAREA') return 'text';
+  if (el.tagName === 'INPUT') {
     const type = (el as HTMLInputElement).type;
-    return !['checkbox', 'radio', 'range', 'button', 'color', 'file'].includes(type);
+    if (type === 'checkbox' || type === 'radio' || type === 'button' || type === 'color' || type === 'file') return 'button';
+    if (type === 'range') return 'control';
+    return 'text';
   }
-  return tag === 'SELECT';
+  if (el.tagName === 'SELECT') return 'control';
+  if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' || el.getAttribute('role') === 'menuitem') return 'button';
+  return 'none';
 }
+
+/** Keys a focused <select>/slider uses itself. */
+const CONTROL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', ' ']);
+
+/** App shortcuts that are safe even while typing in a field (they have no text-editing meaning). */
+const APP_LEVEL = new Set(['s', 'o', 'e']);
+
+let clipboard: Layer[] = [];
 
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = useEditor.getState();
+      if (s.dialog || e.defaultPrevented) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key;
+      const lower = key.length === 1 ? key.toLowerCase() : key;
+      const kind = focusKind(e.target);
 
-      // Global shortcuts that work even while a dialog is open are limited on purpose.
-      if (s.dialog) return;
-      if (isTyping(e.target)) return;
+      if (kind === 'text') {
+        // Escape leaves the field; only app-level Ctrl shortcuts pass through.
+        if (key === 'Escape') {
+          (e.target as HTMLElement).blur();
+          return;
+        }
+        if (!(mod && APP_LEVEL.has(lower))) return;
+      }
+      if (kind === 'control' && !mod && CONTROL_KEYS.has(key)) return;
+      // A focused button would also "click" on Space/Enter — Space is ours (play/pause).
+      if (kind === 'button' && key === 'Enter') return;
 
       if (mod) {
-        const lower = key.toLowerCase();
-        if (lower === 'z') {
-          e.preventDefault();
-          if (e.shiftKey) s.redo();
-          else s.undo();
-        } else if (lower === 'y') {
-          e.preventDefault();
-          s.redo();
-        } else if (lower === 'd') {
-          e.preventDefault();
-          s.duplicateLayers(s.selectedIds);
-        } else if (lower === 'a') {
-          e.preventDefault();
-          s.selectAll();
-        } else if (lower === 's') {
-          e.preventDefault();
-          saveProject();
-        } else if (lower === 'o') {
-          e.preventDefault();
-          document.querySelector<HTMLInputElement>('[data-testid="input-open-project"]')?.click();
-        } else if (lower === 'e') {
-          e.preventDefault();
-          s.openDialog('export');
-        } else if (key === '=' || key === '+') {
-          e.preventDefault();
-          s.setZoom(s.zoom * 1.25);
-        } else if (key === '-') {
-          e.preventDefault();
-          s.setZoom(s.zoom * 0.8);
-        } else if (key === '0') {
-          e.preventDefault();
-          s.requestFit();
-        } else if (key === '1') {
-          e.preventDefault();
-          s.setZoom(1);
-        } else if (key === ']' || key === '}') {
-          e.preventDefault();
-          const id = s.selectedIds[s.selectedIds.length - 1];
-          if (id) (e.shiftKey ? s.bringToFront : s.bringForward)(id);
-        } else if (key === '[' || key === '{') {
-          e.preventDefault();
-          const id = s.selectedIds[0];
-          if (id) (e.shiftKey ? s.sendToBack : s.sendBackward)(id);
-        }
+        handleMod(e, lower, key);
         return;
       }
 
-      if (e.altKey && key.toLowerCase() === 'n') {
-        e.preventDefault();
-        s.openDialog('newDocument');
+      if (e.altKey) {
+        if (lower === 'n') {
+          e.preventDefault();
+          s.openDialog('newDocument');
+        }
         return;
       }
 
@@ -88,31 +74,51 @@ export function useKeyboardShortcuts(): void {
           e.preventDefault();
           s.stop();
           break;
-        case ',':
+        case 'End': {
+          e.preventDefault();
           s.pause();
-          s.setTime(s.currentTime - 1 / s.doc.fps);
+          s.setTime(s.doc.duration);
+          break;
+        }
+        case ',':
+        case '<':
+          s.pause();
+          s.setTime(s.currentTime - (e.shiftKey ? 10 : 1) / s.doc.fps);
           break;
         case '.':
+        case '>':
           s.pause();
-          s.setTime(s.currentTime + 1 / s.doc.fps);
+          s.setTime(s.currentTime + (e.shiftKey ? 10 : 1) / s.doc.fps);
           break;
         case 'Delete':
         case 'Backspace':
-          if (s.selectedIds.length) {
-            e.preventDefault();
+          e.preventDefault();
+          if (s.selectedKeyframe) {
+            const k = s.selectedKeyframe;
+            s.removeKeyframe(k.layerId, k.prop, k.id);
+          } else if (s.selectedIds.length) {
             s.removeLayers(s.selectedIds);
           }
           break;
         case 'Escape':
           s.closeContextMenu();
-          if (s.tool !== 'select') s.setTool('select');
+          if (s.selectedKeyframe) s.selectKeyframe(null);
+          else if (s.tool !== 'select') s.setTool('select');
           else s.select([]);
           break;
         case 'ArrowLeft':
         case 'ArrowRight':
         case 'ArrowUp':
         case 'ArrowDown': {
-          if (!s.selectedIds.length) return;
+          if (!s.selectedIds.length) {
+            // Nothing selected: left/right step through frames.
+            if (key === 'ArrowLeft' || key === 'ArrowRight') {
+              e.preventDefault();
+              s.pause();
+              s.setTime(s.currentTime + (key === 'ArrowLeft' ? -1 : 1) / s.doc.fps);
+            }
+            return;
+          }
           e.preventDefault();
           const step = e.shiftKey ? 10 : 1;
           const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
@@ -120,32 +126,124 @@ export function useKeyboardShortcuts(): void {
           s.nudge(dx, dy);
           break;
         }
-        case 'v':
-        case 'V':
-          s.setTool('select');
-          break;
-        case 't':
-        case 'T':
-          s.setTool('text');
-          break;
-        case 's':
-        case 'S':
-          s.setTool('shape');
-          break;
-        case 'i':
-        case 'I':
-          document.querySelector<HTMLInputElement>('[data-testid="input-image"]')?.click();
-          break;
-        case 'b':
-        case 'B':
-          s.openDialog('background');
-          break;
-        case '?':
-          s.openDialog('shortcuts');
-          break;
+        default:
+          switch (lower) {
+            case 'v':
+              s.setTool('select');
+              break;
+            case 't':
+              s.setTool('text');
+              break;
+            case 's':
+              s.setTool('shape');
+              break;
+            case 'i':
+              document.querySelector<HTMLInputElement>('[data-testid="input-image"]')?.click();
+              break;
+            case 'b':
+              s.openDialog('background');
+              break;
+            case '?':
+              s.openDialog('shortcuts');
+              break;
+          }
       }
+      if (key === ' ' && kind === 'button') (e.target as HTMLElement).blur();
     };
+
+    // Stop a focused button from activating on Space key-up (we already handled Space).
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === ' ' && focusKind(e.target) === 'button' && !useEditor.getState().dialog) e.preventDefault();
+    };
+
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, []);
+}
+
+function handleMod(e: KeyboardEvent, lower: string, key: string) {
+  const s = useEditor.getState();
+  const prevent = () => e.preventDefault();
+  switch (lower) {
+    case 'z':
+      prevent();
+      if (e.shiftKey) s.redo();
+      else s.undo();
+      return;
+    case 'y':
+      prevent();
+      s.redo();
+      return;
+    case 'd':
+      prevent();
+      s.duplicateLayers(s.selectedIds);
+      return;
+    case 'a':
+      prevent();
+      s.selectAll();
+      return;
+    case 'c':
+    case 'x': {
+      const layers = s.doc.layers.filter((l) => s.selectedIds.includes(l.id));
+      if (!layers.length) return;
+      prevent();
+      clipboard = structuredClone(layers);
+      if (lower === 'x') s.removeLayers(s.selectedIds);
+      return;
+    }
+    case 'v': {
+      if (!clipboard.length) return;
+      prevent();
+      s.pushHistory();
+      let doc = s.doc;
+      const copies: Layer[] = [];
+      for (const l of clipboard) {
+        const copy = cloneLayer(l, doc, 16);
+        copy.name = l.name;
+        copies.push(copy);
+        doc = { ...doc, layers: [...doc.layers, copy] };
+      }
+      useEditor.setState({ doc, selectedIds: copies.map((c) => c.id), dirty: true });
+      // Pasting again offsets further.
+      clipboard = clipboard.map((l) => ({ ...l, x: l.x + 16, y: l.y + 16 }));
+      return;
+    }
+    case 's':
+      prevent();
+      saveProject();
+      return;
+    case 'o':
+      prevent();
+      document.querySelector<HTMLInputElement>('[data-testid="input-open-project"]')?.click();
+      return;
+    case 'e':
+      prevent();
+      s.openDialog('export');
+      return;
+  }
+  if (key === '=' || key === '+') {
+    prevent();
+    s.setZoom(s.zoom * 1.25);
+  } else if (key === '-' || key === '_') {
+    prevent();
+    s.setZoom(s.zoom * 0.8);
+  } else if (key === '0') {
+    prevent();
+    s.requestFit();
+  } else if (key === '1') {
+    prevent();
+    s.setZoom(1);
+  } else if (key === ']' || key === '}') {
+    prevent();
+    const id = s.selectedIds[s.selectedIds.length - 1];
+    if (id) (e.shiftKey ? s.bringToFront : s.bringForward)(id);
+  } else if (key === '[' || key === '{') {
+    prevent();
+    const id = s.selectedIds[0];
+    if (id) (e.shiftKey ? s.sendToBack : s.sendBackward)(id);
+  }
 }

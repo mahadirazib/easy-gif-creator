@@ -2,6 +2,7 @@ import type { Background, GifDocument, ImageLayer, Layer, ShapeLayer, TextLayer 
 import { computeAnimationState, isLayerActive, type AnimationState } from './animation';
 import { DEG } from './geometry';
 import { getImage } from './imageCache';
+import { fadeFactor, resolveLayer } from './keyframes';
 import { traceShape } from './shapes';
 import { fontString, textLines, textPadding } from './text';
 
@@ -44,8 +45,12 @@ export function renderFrame(ctx: Ctx, doc: GifDocument, t: number, opts: RenderO
   for (const layer of doc.layers) {
     if (opts.hiddenIds?.has(layer.id)) continue;
     if (!isLayerActive(layer, t)) continue;
-    const anim = computeAnimationState(layer, t, doc);
-    drawLayer(ctx, layer, anim, resolve);
+    // Keyframes set the base values; the preset, static scale and fades stack on top.
+    const resolved = resolveLayer(layer, t);
+    const anim = computeAnimationState(resolved, t, doc);
+    anim.scale *= resolved.scale;
+    anim.opacity *= fadeFactor(resolved, t);
+    drawLayer(ctx, resolved, anim, resolve);
   }
   ctx.restore();
 }

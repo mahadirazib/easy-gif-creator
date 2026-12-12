@@ -1,7 +1,8 @@
 import { create } from 'zustand';
-import type { AnimationSettings, Background, GifDocument, Layer, ShapeKind, TextLayer } from '../types/document';
+import type { AnimationSettings, Background, GifDocument, Keyframe, KeyProp, Layer, ShapeKind, TextLayer } from '../types/document';
 import { cloneLayer, createDocument, MAX_DURATION, MIN_DURATION, refitText } from '../engine/factory';
-import { layerAABB, type Rect } from '../engine/geometry';
+import { layerAABB, scaledBox, type Rect } from '../engine/geometry';
+import { hasTrack, isKeyProp, resolveLayer, round4, sortTrack, upsertKeyframe } from '../engine/keyframes';
 import { frameCount, snapToFrame } from '../engine/renderer';
 
 export type Tool = 'select' | 'text' | 'shape';
@@ -12,6 +13,12 @@ export interface ContextMenuState {
   x: number;
   y: number;
   layerId: string;
+}
+
+export interface KeyframeRef {
+  layerId: string;
+  prop: KeyProp;
+  id: string;
 }
 
 export interface Toast {
@@ -48,6 +55,7 @@ export interface EditorState {
   editingTextId: string | null;
   /** True once the document has unsaved changes. */
   dirty: boolean;
+  selectedKeyframe: KeyframeRef | null;
 
   // history
   pushHistory: (key?: string) => void;
@@ -78,6 +86,15 @@ export interface EditorState {
   sendToBack: (id: string) => void;
   align: (kind: AlignKind) => void;
   nudge: (dx: number, dy: number) => void;
+
+  // keyframes
+  /** Adds (or updates) a keyframe at absolute time `t` (default: playhead) with `value` (default: current value). */
+  addKeyframe: (layerId: string, prop: KeyProp, t?: number, value?: number | string) => string | null;
+  updateKeyframe: (layerId: string, prop: KeyProp, id: string, patch: Partial<Omit<Keyframe, 'id'>>, historyKey?: string | false) => void;
+  removeKeyframe: (layerId: string, prop: KeyProp, id: string) => void;
+  /** Stops animating a property: removes its keyframes and keeps the value at the playhead. */
+  clearTrack: (layerId: string, prop: KeyProp) => void;
+  selectKeyframe: (ref: KeyframeRef | null) => void;
 
   // selection & tools
   select: (ids: string[]) => void;
@@ -110,14 +127,42 @@ let toastSeq = 1;
 
 const clampZoom = (z: number) => Math.min(8, Math.max(0.05, z));
 
-function patchLayer(layer: Layer, patch: Partial<Layer>): Layer {
-  const next = { ...layer, ...patch } as Layer;
+/**
+ * Applies a patch to a layer. Properties that are animated (have keyframes) are
+ * written as a keyframe at time `t` instead of the static value.
+ */
+function patchLayer(layer: Layer, patch: Partial<Layer>, t: number, fps: number): Layer {
+  const staticPatch: Record<string, unknown> = { ...patch };
+  let keyframes = patch.keyframes ?? layer.keyframes;
+  for (const key of Object.keys(patch)) {
+    if (key !== 'keyframes' && isKeyProp(layer, key) && (keyframes[key]?.length ?? 0) > 0) {
+      keyframes = { ...keyframes, [key]: upsertKeyframe(keyframes[key], t - layer.startTime, (patch as Record<string, number | string>)[key], fps) };
+      delete staticPatch[key];
+    }
+  }
+  const next = { ...layer, ...staticPatch, keyframes } as Layer;
   if (next.type === 'text') {
     const textKeys: (keyof TextLayer)[] = ['text', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'strokeEnabled', 'strokeWidth'];
-    const needsRefit = textKeys.some((k) => k in patch) && !('width' in patch && 'height' in patch);
-    if (needsRefit) return refitText(next);
+    const needsRefit = textKeys.some((k) => k in staticPatch) && !('width' in staticPatch && 'height' in staticPatch);
+    if (needsRefit) {
+      const refit = refitText(next);
+      // Keep keyframed positions centred too.
+      return { ...refit, keyframes: shiftTrack(shiftTrack(refit.keyframes, 'x', refit.x - next.x), 'y', refit.y - next.y) };
+    }
   }
   return next;
+}
+
+function shiftTrack(tracks: Layer['keyframes'], prop: 'x' | 'y', d: number): Layer['keyframes'] {
+  const track = tracks[prop];
+  if (!track || !d) return tracks;
+  return { ...tracks, [prop]: track.map((k) => ({ ...k, value: Math.round(((k.value as number) + d) * 100) / 100 })) };
+}
+
+/** What a layer occupies at time `t`: keyframes resolved and static scale applied. */
+export function layerBoxAt(layer: Layer, t: number): Layer {
+  const r = resolveLayer(layer, t);
+  return scaledBox(r, r.scale);
 }
 
 function reorder(layers: Layer[], from: number, to: number): Layer[] {
@@ -153,6 +198,7 @@ export const useEditor = create<EditorState>()((set, get) => {
     toasts: [],
     editingTextId: null,
     dirty: false,
+    selectedKeyframe: null,
 
     // ---- history -------------------------------------------------------------
     pushHistory: (key) => {
@@ -175,6 +221,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         dirty: true,
         history: { past: history.past.slice(0, -1), future: [doc, ...history.future], lastKey: null, lastTime: 0 },
         selectedIds: get().selectedIds.filter((id) => prev.layers.some((l) => l.id === id)),
+        selectedKeyframe: null,
         currentTime: Math.min(get().currentTime, snapToFrame(prev.duration, prev.fps, prev.duration)),
       });
     },
@@ -187,6 +234,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         dirty: true,
         history: { past: [...history.past, doc], future: rest, lastKey: null, lastTime: 0 },
         selectedIds: get().selectedIds.filter((id) => next.layers.some((l) => l.id === id)),
+        selectedKeyframe: null,
       });
     },
 
@@ -201,6 +249,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         history: { past: [], future: [], lastKey: null, lastTime: 0 },
         editingTextId: null,
         contextMenu: null,
+        selectedKeyframe: null,
         dirty: false,
         fitRequest: get().fitRequest + 1,
       });
@@ -215,6 +264,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         history: { past: [], future: [], lastKey: null, lastTime: 0 },
         editingTextId: null,
         contextMenu: null,
+        selectedKeyframe: null,
         dirty: false,
         fitRequest: get().fitRequest + 1,
       });
@@ -260,10 +310,12 @@ export const useEditor = create<EditorState>()((set, get) => {
       if (select) set({ selectedIds: [layer.id] });
     },
     updateLayer: (id, patch, historyKey) => {
-      mutate((d) => mapLayers(d, (l) => (l.id === id ? patchLayer(l, patch) : l)), historyKey === undefined ? `layer:${id}:${Object.keys(patch).join(',')}` : historyKey);
+      const t = get().currentTime;
+      mutate((d) => mapLayers(d, (l) => (l.id === id ? patchLayer(l, patch, t, d.fps) : l)), historyKey === undefined ? `layer:${id}:${Object.keys(patch).join(',')}` : historyKey);
     },
     updateLayers: (patches, historyKey) => {
-      mutate((d) => mapLayers(d, (l) => (patches[l.id] ? patchLayer(l, patches[l.id]) : l)), historyKey === undefined ? undefined : historyKey);
+      const t = get().currentTime;
+      mutate((d) => mapLayers(d, (l) => (patches[l.id] ? patchLayer(l, patches[l.id], t, d.fps) : l)), historyKey === undefined ? undefined : historyKey);
     },
     updateAnimation: (id, patch, historyKey) => {
       mutate(
@@ -278,6 +330,7 @@ export const useEditor = create<EditorState>()((set, get) => {
       set((s) => ({
         selectedIds: s.selectedIds.filter((id) => !removable.has(id)),
         editingTextId: s.editingTextId && removable.has(s.editingTextId) ? null : s.editingTextId,
+        selectedKeyframe: s.selectedKeyframe && removable.has(s.selectedKeyframe.layerId) ? null : s.selectedKeyframe,
       }));
     },
     duplicateLayers: (ids) => {
@@ -316,18 +369,20 @@ export const useEditor = create<EditorState>()((set, get) => {
     },
     sendToBack: (id) => get().moveLayerTo(id, 0),
     align: (kind) => {
-      const { doc, selectedIds } = get();
-      const targets = doc.layers.filter((l) => selectedIds.includes(l.id) && !l.locked);
+      const { doc, selectedIds, currentTime } = get();
+      // Work with what's on screen at the playhead (keyframes + scale applied).
+      const at = (l: Layer) => ({ layer: l, box: layerBoxAt(l, currentTime), pos: resolveLayer(l, currentTime) });
+      const targets = doc.layers.filter((l) => selectedIds.includes(l.id) && !l.locked).map(at);
       if (targets.length === 0) return;
-      const selected = doc.layers.filter((l) => selectedIds.includes(l.id));
+      const selected = doc.layers.filter((l) => selectedIds.includes(l.id)).map((l) => layerBoxAt(l, currentTime));
       // One layer aligns to the canvas. Several align to the largest selected layer
       // (the "key object"), so e.g. text centres inside a circle without moving it.
       const key = selected.length > 1 ? largestLayer(selected) : null;
       const ref: Rect = key ? layerAABB(key) : { x: 0, y: 0, width: doc.width, height: doc.height };
       const patches: Record<string, Partial<Layer>> = {};
-      for (const l of targets) {
+      for (const { layer: l, box, pos } of targets) {
         if (key && l.id === key.id) continue;
-        const b = layerAABB(l);
+        const b = layerAABB(box);
         let dx = 0;
         let dy = 0;
         if (kind === 'left') dx = ref.x - b.x;
@@ -336,19 +391,79 @@ export const useEditor = create<EditorState>()((set, get) => {
         if (kind === 'top') dy = ref.y - b.y;
         if (kind === 'middleV') dy = ref.y + ref.height / 2 - (b.y + b.height / 2);
         if (kind === 'bottom') dy = ref.y + ref.height - (b.y + b.height);
-        patches[l.id] = { x: round2(l.x + dx), y: round2(l.y + dy) };
+        patches[l.id] = { x: round2(pos.x + dx), y: round2(pos.y + dy) };
       }
       get().updateLayers(patches);
     },
     nudge: (dx, dy) => {
-      const { doc, selectedIds } = get();
+      const { doc, selectedIds, currentTime } = get();
       const patches: Record<string, Partial<Layer>> = {};
-      for (const l of doc.layers) if (selectedIds.includes(l.id) && !l.locked) patches[l.id] = { x: l.x + dx, y: l.y + dy };
+      for (const l of doc.layers) {
+        if (!selectedIds.includes(l.id) || l.locked) continue;
+        const p = resolveLayer(l, currentTime);
+        patches[l.id] = { x: round2(p.x + dx), y: round2(p.y + dy) };
+      }
       if (Object.keys(patches).length) get().updateLayers(patches, `nudge:${selectedIds.join(',')}`);
     },
 
+    // ---- keyframes --------------------------------------------------------------
+    addKeyframe: (layerId, prop, t, value) => {
+      const { doc, currentTime } = get();
+      const layer = doc.layers.find((l) => l.id === layerId);
+      if (!layer || !isKeyProp(layer, prop)) return null;
+      const at = t ?? currentTime;
+      const v = value ?? (resolveLayer(layer, at) as unknown as Record<string, number | string>)[prop];
+      const track = upsertKeyframe(layer.keyframes[prop], at - layer.startTime, v, doc.fps);
+      mutate((d) => mapLayers(d, (l) => (l.id === layerId ? { ...l, keyframes: { ...l.keyframes, [prop]: track } } : l)));
+      const kf = track.find((k) => Math.abs(k.time - round4(at - layer.startTime)) < 0.5 / doc.fps) ?? track[0];
+      set({ selectedKeyframe: { layerId, prop, id: kf.id } });
+      return kf.id;
+    },
+    updateKeyframe: (layerId, prop, id, patch, historyKey) => {
+      mutate(
+        (d) =>
+          mapLayers(d, (l) => {
+            const track = l.id === layerId ? l.keyframes[prop] : undefined;
+            if (!track) return l;
+            const next = track.map((k) => (k.id === id ? { ...k, ...patch, time: patch.time !== undefined ? round4(patch.time) : k.time } : k));
+            return { ...l, keyframes: { ...l.keyframes, [prop]: sortTrack(next) } };
+          }),
+        historyKey === undefined ? `kf:${id}:${Object.keys(patch).join(',')}` : historyKey,
+      );
+    },
+    removeKeyframe: (layerId, prop, id) => {
+      const { currentTime } = get();
+      mutate((d) =>
+        mapLayers(d, (l) => {
+          if (l.id !== layerId || !l.keyframes[prop]) return l;
+          const rest = l.keyframes[prop]!.filter((k) => k.id !== id);
+          if (rest.length) return { ...l, keyframes: { ...l.keyframes, [prop]: rest } };
+          // Last keyframe gone: keep the value it had so nothing jumps.
+          const value = (resolveLayer(l, currentTime) as unknown as Record<string, unknown>)[prop];
+          const keyframes = { ...l.keyframes };
+          delete keyframes[prop];
+          return { ...l, [prop]: value, keyframes } as Layer;
+        }),
+      );
+      set((s) => ({ selectedKeyframe: s.selectedKeyframe?.id === id ? null : s.selectedKeyframe }));
+    },
+    clearTrack: (layerId, prop) => {
+      const { currentTime } = get();
+      mutate((d) =>
+        mapLayers(d, (l) => {
+          if (l.id !== layerId || !hasTrack(l, prop)) return l;
+          const value = (resolveLayer(l, currentTime) as unknown as Record<string, unknown>)[prop];
+          const keyframes = { ...l.keyframes };
+          delete keyframes[prop];
+          return { ...l, [prop]: value, keyframes } as Layer;
+        }),
+      );
+      set((s) => ({ selectedKeyframe: s.selectedKeyframe?.layerId === layerId && s.selectedKeyframe.prop === prop ? null : s.selectedKeyframe }));
+    },
+    selectKeyframe: (ref) => set({ selectedKeyframe: ref }),
+
     // ---- selection & tools -----------------------------------------------------
-    select: (ids) => set({ selectedIds: ids, contextMenu: null }),
+    select: (ids) => set((s) => ({ selectedIds: ids, contextMenu: null, selectedKeyframe: s.selectedKeyframe && ids.includes(s.selectedKeyframe.layerId) ? s.selectedKeyframe : null })),
     toggleSelect: (id) =>
       set((s) => ({ selectedIds: s.selectedIds.includes(id) ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id] })),
     selectAll: () => set((s) => ({ selectedIds: s.doc.layers.filter((l) => l.visible && !l.locked).map((l) => l.id) })),
@@ -388,7 +503,7 @@ export const useEditor = create<EditorState>()((set, get) => {
   };
 });
 
-function largestLayer(layers: Layer[]): Layer {
+function largestLayer<T extends Layer>(layers: T[]): T {
   return layers.reduce((best, l) => {
     const a = layerAABB(l);
     const b = layerAABB(best);

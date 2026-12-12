@@ -5,6 +5,8 @@ import { EASING_LABELS } from '../engine/easing';
 import { LOOP_LABELS, PRESETS, PRESET_ORDER, fitSpeedToLifetime, presetCategory, presetSettings } from '../engine/animation';
 import { SHAPE_LABELS, SHAPE_ORDER } from '../engine/shapes';
 import { FONT_FAMILIES, FPS_OPTIONS, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, fontLabel } from '../engine/factory';
+import { KeyframeSection, KeyToggle } from './KeyframeControls';
+import { resolveLayer } from '../engine/keyframes';
 import { Button, ColorField, Label, NumberField, Section, SelectField, SliderField, Toggle, cx } from './ui';
 
 export function PropertiesPanel() {
@@ -15,7 +17,7 @@ export function PropertiesPanel() {
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto" data-testid="properties-panel">
       {selectedIds.length === 0 && <DocumentProperties />}
       {selectedIds.length > 1 && <MultiProperties />}
-      {layer && <LayerProperties key={layer.id} layer={layer} />}
+      {layer && <LayerProperties key={layer.id} raw={layer} />}
     </div>
   );
 }
@@ -81,13 +83,18 @@ function MultiProperties() {
   );
 }
 
-function LayerProperties({ layer }: { layer: Layer }) {
+function LayerProperties({ raw }: { raw: Layer }) {
+  // Show values as they are at the playhead (keyframes resolved); edits to animated
+  // properties are written as keyframes at the playhead by the store.
+  const currentTime = useEditor((s) => s.currentTime);
+  const layer = resolveLayer(raw, currentTime);
   const { updateLayer } = useEditor.getState();
   const set = (patch: Partial<Layer>) => updateLayer(layer.id, patch);
   const isText = layer.type === 'text';
 
   return (
     <>
+      <KeyframeSection />
       <Section title="Layer" testId="layer-properties">
         <div>
           <Label className="mb-0.5">Name</Label>
@@ -96,12 +103,13 @@ function LayerProperties({ layer }: { layer: Layer }) {
       </Section>
       <Section title="Transform">
         <div className="grid grid-cols-2 gap-2">
-          <NumberField label="X" value={layer.x} precision={1} onChange={(x) => set({ x })} testId="prop-x" />
-          <NumberField label="Y" value={layer.y} precision={1} onChange={(y) => set({ y })} testId="prop-y" />
+          <NumberField label="X" value={layer.x} precision={1} onChange={(x) => set({ x })} testId="prop-x" labelExtra={<KeyToggle layerId={layer.id} prop="x" />} />
+          <NumberField label="Y" value={layer.y} precision={1} onChange={(y) => set({ y })} testId="prop-y" labelExtra={<KeyToggle layerId={layer.id} prop="y" />} />
           <NumberField label="W" value={layer.width} min={1} max={10000} precision={1} disabled={isText} onChange={(width) => set(resizeAroundCenter(layer, width, layer.height))} testId="prop-w" />
           <NumberField label="H" value={layer.height} min={1} max={10000} precision={1} disabled={isText} onChange={(height) => set(resizeAroundCenter(layer, layer.width, height))} testId="prop-h" />
-          <NumberField label="Rotation" suffix="°" value={layer.rotation} min={-360} max={360} precision={1} onChange={(rotation) => set({ rotation })} testId="prop-rotation" />
-          <NumberField label="Opacity" suffix="%" value={Math.round(layer.opacity * 100)} min={0} max={100} onChange={(v) => set({ opacity: v / 100 })} testId="prop-opacity" />
+          <NumberField label="Rotation" suffix="°" value={layer.rotation} min={-3600} max={3600} precision={1} onChange={(rotation) => set({ rotation })} testId="prop-rotation" labelExtra={<KeyToggle layerId={layer.id} prop="rotation" />} />
+          <NumberField label="Opacity" suffix="%" value={Math.round(layer.opacity * 100)} min={0} max={100} onChange={(v) => set({ opacity: v / 100 })} testId="prop-opacity" labelExtra={<KeyToggle layerId={layer.id} prop="opacity" />} />
+          <NumberField label="Scale" suffix="%" value={Math.round(layer.scale * 1000) / 10} min={0} max={1000} step={5} precision={1} onChange={(v) => set({ scale: v / 100 })} testId="prop-scale" labelExtra={<KeyToggle layerId={layer.id} prop="scale" />} />
         </div>
         {isText && <p className="text-[11px] text-gray-500">Text boxes size automatically — change the font size or drag a corner to scale.</p>}
       </Section>
@@ -130,7 +138,9 @@ function ShapeProperties({ layer }: { layer: ShapeLayer }) {
       {!isLine && (
         <div className="space-y-1.5 rounded border border-edge p-2">
           <div className="flex items-center justify-between">
-            <span className="text-[12px] font-medium text-gray-300">Fill</span>
+            <span className="flex items-center gap-1 text-[12px] font-medium text-gray-300">
+              Fill <KeyToggle layerId={layer.id} prop="fill" />
+            </span>
             <Toggle label="No fill (transparent)" checked={!layer.fillEnabled} onChange={(v) => set({ fillEnabled: !v })} testId="prop-no-fill" />
           </div>
           <ColorField value={layer.fill} disabled={!layer.fillEnabled} onChange={(fill) => set({ fill })} testId="prop-fill" />
@@ -138,7 +148,10 @@ function ShapeProperties({ layer }: { layer: ShapeLayer }) {
       )}
       <div className="space-y-1.5 rounded border border-edge p-2">
         <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium text-gray-300">{isLine ? 'Line' : 'Stroke / Outline'}</span>
+          <span className="flex items-center gap-1 text-[12px] font-medium text-gray-300">
+            {isLine ? 'Line' : 'Stroke / Outline'} <KeyToggle layerId={layer.id} prop="stroke" />
+            <span className="text-[10px] font-normal text-gray-500">width</span> <KeyToggle layerId={layer.id} prop="strokeWidth" />
+          </span>
           {!isLine && <Toggle label="Enabled" checked={layer.strokeEnabled} onChange={(strokeEnabled) => set({ strokeEnabled })} testId="prop-stroke-enabled" />}
         </div>
         <div className="grid grid-cols-[1fr_80px] gap-2">
@@ -181,7 +194,7 @@ function TextProperties({ layer }: { layer: TextLayer }) {
       </div>
       <div className="flex items-end gap-2">
         <div className="flex-1">
-          <ColorField label="Color" value={layer.color} onChange={(color) => set({ color })} testId="prop-text-color" />
+          <ColorField label="Color" value={layer.color} onChange={(color) => set({ color })} testId="prop-text-color" labelExtra={<KeyToggle layerId={layer.id} prop="color" />} />
         </div>
       </div>
       <div className="flex items-center gap-1">
@@ -206,8 +219,8 @@ function TextProperties({ layer }: { layer: TextLayer }) {
         <Toggle label="Outline / stroke" checked={layer.strokeEnabled} onChange={(strokeEnabled) => set({ strokeEnabled })} testId="prop-text-stroke" />
         {layer.strokeEnabled && (
           <div className="grid grid-cols-[1fr_80px] gap-2">
-            <ColorField value={layer.strokeColor} onChange={(strokeColor) => set({ strokeColor })} />
-            <NumberField value={layer.strokeWidth} min={0} max={100} suffix="px" onChange={(strokeWidth) => set({ strokeWidth })} />
+            <ColorField value={layer.strokeColor} onChange={(strokeColor) => set({ strokeColor })} labelExtra={<KeyToggle layerId={layer.id} prop="strokeColor" />} />
+            <NumberField value={layer.strokeWidth} min={0} max={100} suffix="px" onChange={(strokeWidth) => set({ strokeWidth })} labelExtra={<KeyToggle layerId={layer.id} prop="strokeWidth" />} />
           </div>
         )}
       </div>
@@ -261,7 +274,7 @@ function TimingProperties({ layer }: { layer: Layer }) {
   const { updateLayer } = useEditor.getState();
   const minLen = 1 / fps;
   return (
-    <Section title="Timing" testId="timing-properties">
+    <Section title="Timing & fades" testId="timing-properties">
       <div className="grid grid-cols-2 gap-2">
         <NumberField
           label="Start"
@@ -289,6 +302,31 @@ function TimingProperties({ layer }: { layer: Layer }) {
       <Button size="sm" className="w-full" onClick={() => updateLayer(layer.id, { startTime: 0, endTime: duration })}>
         Span full duration
       </Button>
+      <div className="grid grid-cols-2 gap-2">
+        <NumberField
+          label="Fade in"
+          suffix="s"
+          value={layer.fadeIn}
+          min={0}
+          max={Math.max(0, layer.endTime - layer.startTime)}
+          step={0.1}
+          precision={2}
+          onChange={(fadeIn) => updateLayer(layer.id, { fadeIn })}
+          testId="prop-fade-in"
+        />
+        <NumberField
+          label="Fade out"
+          suffix="s"
+          value={layer.fadeOut}
+          min={0}
+          max={Math.max(0, layer.endTime - layer.startTime)}
+          step={0.1}
+          precision={2}
+          onChange={(fadeOut) => updateLayer(layer.id, { fadeOut })}
+          testId="prop-fade-out"
+        />
+      </div>
+      <p className="text-[11px] text-gray-500">Fades stack on top of the animation effect and keyframes.</p>
     </Section>
   );
 }

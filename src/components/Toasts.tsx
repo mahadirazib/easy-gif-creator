@@ -6,7 +6,7 @@ export function Toasts() {
   const toasts = useEditor((s) => s.toasts);
   const dismiss = useEditor((s) => s.dismissToast);
   return (
-    <div className="pointer-events-none fixed bottom-60 left-[72px] z-[70] flex w-80 flex-col gap-2" aria-live="polite">
+    <div className="pointer-events-none fixed bottom-[17rem] left-[72px] z-[70] flex w-80 flex-col gap-2" aria-live="polite">
       {toasts.map((t) => (
         <div
           key={t.id}

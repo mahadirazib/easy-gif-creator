@@ -55,7 +55,7 @@ export function TextEditorOverlay({ layer, zoom }: { layer: TextLayer; zoom: num
         top: layer.y * zoom,
         width: layer.width * zoom,
         height: layer.height * zoom,
-        transform: `rotate(${layer.rotation}deg)`,
+        transform: `rotate(${layer.rotation}deg) scale(${layer.scale})`,
         transformOrigin: 'center',
         padding: `${pad}px`,
         margin: 0,

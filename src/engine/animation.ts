@@ -31,6 +31,8 @@ type PresetCategory = 'none' | 'periodic' | 'entrance' | 'exit';
 interface PresetInfo {
   label: string;
   category: PresetCategory;
+  /** With "Play once", keep the final state instead of snapping back. */
+  holdEnd?: boolean;
   description: string;
   defaults: Pick<AnimationSettings, 'speed' | 'intensity' | 'easing' | 'loop'>;
 }
@@ -66,23 +68,25 @@ export const PRESETS: Record<AnimationPreset, PresetInfo> = {
     description: 'Rotates counter-clockwise',
     defaults: { speed: 0.5, intensity: 1, easing: 'linear', loop: 'loop' },
   },
-  fadeIn: {
-    label: 'Fade In',
-    category: 'entrance',
-    description: 'Fades in when the layer appears',
-    defaults: { speed: 1, intensity: 1, easing: 'easeOut', loop: 'once' },
-  },
-  fadeOut: {
-    label: 'Fade Out',
-    category: 'exit',
-    description: 'Fades out before the layer ends',
-    defaults: { speed: 1, intensity: 1, easing: 'easeIn', loop: 'once' },
-  },
   blink: {
     label: 'Blink',
     category: 'periodic',
     description: 'Flashes on and off',
     defaults: { speed: 2, intensity: 1, easing: 'linear', loop: 'loop' },
+  },
+  scaleUpFade: {
+    label: 'Scale Up + Fade',
+    category: 'periodic',
+    holdEnd: true,
+    description: 'Grows while fading away (ripple / ping)',
+    defaults: { speed: 1, intensity: 1, easing: 'easeOut', loop: 'loop' },
+  },
+  scaleDownFade: {
+    label: 'Scale Down + Fade',
+    category: 'periodic',
+    holdEnd: true,
+    description: 'Shrinks while fading away',
+    defaults: { speed: 1, intensity: 1, easing: 'easeIn', loop: 'loop' },
   },
   slideInLeft: {
     label: 'Slide ←',
@@ -146,9 +150,9 @@ export const PRESET_ORDER: AnimationPreset[] = [
   'bounce',
   'spin',
   'spinReverse',
-  'fadeIn',
-  'fadeOut',
   'blink',
+  'scaleUpFade',
+  'scaleDownFade',
   'slideInLeft',
   'slideInRight',
   'slideInTop',
@@ -244,8 +248,8 @@ export function computeAnimationState(layer: Layer, t: number, doc: Pick<GifDocu
   if (info.category === 'periodic') {
     if (local < 0) return state;
     const { f, finished } = cycleProgress(local / period, anim.loop);
-    if (finished) return state;
-    const e = applyEasing(easing, f);
+    if (finished && !info.holdEnd) return state;
+    const e = applyEasing(easing, finished ? 1 : f);
     switch (anim.preset) {
       case 'pulse':
         state.scale = 1 + 0.15 * intensity * Math.sin(Math.PI * e);
@@ -270,6 +274,14 @@ export function computeAnimationState(layer: Layer, t: number, doc: Pick<GifDocu
         break;
       case 'float':
         state.dy = -12 * intensity * Math.sin(2 * Math.PI * e);
+        break;
+      case 'scaleUpFade':
+        state.scale = 1 + 0.6 * intensity * e;
+        state.opacity = clamp01(1 - e);
+        break;
+      case 'scaleDownFade':
+        state.scale = Math.max(0, 1 - Math.min(1, 0.7 * intensity) * e);
+        state.opacity = clamp01(1 - e);
         break;
     }
     // Spin with intensity 1 should land exactly on whole turns.
@@ -296,12 +308,6 @@ export function computeAnimationState(layer: Layer, t: number, doc: Pick<GifDocu
   const e = applyEasing(easing, p);
 
   switch (anim.preset) {
-    case 'fadeIn':
-      state.opacity = clamp01(e);
-      break;
-    case 'fadeOut':
-      state.opacity = clamp01(1 - e);
-      break;
     case 'zoomIn':
       state.scale = Math.max(0, e);
       break;
