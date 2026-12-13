@@ -5,7 +5,7 @@
  * which frees the whole WASM / WebGPU heap at once. Transformers.js is imported
  * only here, so it's a separate chunk that is never downloaded while AI is off.
  */
-import { AutoModelForCausalLM, AutoTokenizer, InterruptableStoppingCriteria, TextStreamer, env, type PreTrainedModel, type PreTrainedTokenizer, type ProgressInfo } from '@huggingface/transformers';
+import { AutoModelForCausalLM, AutoTokenizer, DynamicCache, InterruptableStoppingCriteria, Tensor, TextStreamer, env, type PreTrainedModel, type PreTrainedTokenizer, type ProgressInfo } from '@huggingface/transformers';
 import type { AiWorkerRequest, AiWorkerResponse } from '../ai/protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -13,6 +13,33 @@ declare const self: DedicatedWorkerGlobalScope;
 let tokenizer: PreTrainedTokenizer | null = null;
 let model: PreTrainedModel | null = null;
 const stopper = new InterruptableStoppingCriteria();
+let device: 'webgpu' | 'wasm' = 'wasm';
+let dtypeInUse = 'q8';
+/**
+ * KV cache of the static prompt prefix (system prompt + few-shot examples),
+ * computed once and reused for every request. That skips most of the prompt
+ * processing, which dominates latency on CPU. WASM only: on WebGPU the library
+ * frees replaced cache buffers, and prompt processing is fast there anyway.
+ * Not with dynamically quantised int8 models either: their activation scales
+ * depend on the whole input, so a split prompt gives (slightly) different
+ * answers. Weight-only formats (q4, fp16, fp32) are exact.
+ */
+let prefix: { key: string; ids: bigint[]; cache: Record<string, Tensor> } | null = null;
+
+const toIds = (t: Tensor): bigint[] => Array.from(t.data as BigInt64Array);
+
+async function prefixCache(messages: AiChat, count: number): Promise<typeof prefix> {
+  if (device !== 'wasm' || /^(q8|int8|uint8)$/.test(dtypeInUse) || count <= 0 || count > messages.length) return null;
+  const key = JSON.stringify(messages.slice(0, count));
+  if (prefix?.key === key) return prefix;
+  const enc = tokenizer!.apply_chat_template(messages.slice(0, count), { add_generation_prompt: false, return_dict: true }) as { input_ids: Tensor; attention_mask: Tensor };
+  // One forward pass over the prefix (max_new_tokens: 1 → no second step, so the cache covers exactly the prefix).
+  const out = (await model!.generate({ ...enc, max_new_tokens: 1, do_sample: false, return_dict_in_generate: true })) as { past_key_values: DynamicCache };
+  prefix = { key, ids: toIds(enc.input_ids), cache: { ...(out.past_key_values as unknown as Record<string, Tensor>) } };
+  return prefix;
+}
+
+type AiChat = Extract<AiWorkerRequest, { type: 'generate' }>['messages'];
 
 const post = (msg: AiWorkerResponse) => self.postMessage(msg);
 
@@ -38,9 +65,11 @@ async function load(req: Extract<AiWorkerRequest, { type: 'load' }>) {
   if (wasm) wasm.numThreads = self.crossOriginIsolated ? Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) : 1;
 
   const gpu = req.device === 'wasm' ? { ok: false, f16: false } : await hasWebGpu();
-  const device = gpu.ok ? 'webgpu' : 'wasm';
+  device = gpu.ok ? 'webgpu' : 'wasm';
+  prefix = null;
   let dtype: string = gpu.ok ? req.dtype.webgpu : req.dtype.wasm;
   if (device === 'webgpu' && dtype === 'q4f16' && !gpu.f16) dtype = 'q4';
+  dtypeInUse = dtype;
 
   // Aggregate byte progress across files.
   const files = new Map<string, { loaded: number; total: number }>();
@@ -72,7 +101,18 @@ async function load(req: Extract<AiWorkerRequest, { type: 'load' }>) {
 async function generate(req: Extract<AiWorkerRequest, { type: 'generate' }>) {
   if (!model || !tokenizer) throw new Error('Model not loaded');
   stopper.reset();
-  const inputs = tokenizer.apply_chat_template(req.messages, { add_generation_prompt: true, return_dict: true }) as Record<string, unknown>;
+  const inputs = tokenizer.apply_chat_template(req.messages, { add_generation_prompt: true, return_dict: true }) as { input_ids: Tensor; attention_mask: Tensor };
+  let past: DynamicCache | undefined;
+  try {
+    const pre = await prefixCache(req.messages, req.staticPrefix);
+    if (pre) {
+      const ids = toIds(inputs.input_ids);
+      // Only valid if the prompt really starts with the cached tokens.
+      if (ids.length > pre.ids.length && pre.ids.every((v, i) => ids[i] === v)) past = new DynamicCache({ ...pre.cache });
+    }
+  } catch {
+    prefix = null; // fall back to a full pass
+  }
   let text = '';
   // Stop as soon as the top-level JSON object closes: the answer is complete,
   // and small models tend to ramble (or repeat) afterwards.
@@ -103,23 +143,40 @@ async function generate(req: Extract<AiWorkerRequest, { type: 'generate' }>) {
     },
   });
   const started = performance.now();
-  await model.generate({ ...inputs, max_new_tokens: req.maxTokens, do_sample: false, repetition_penalty: 1.05, streamer, stopping_criteria: [stopper] });
+  await model.generate({ ...inputs, ...(past ? { past_key_values: past } : {}), max_new_tokens: req.maxTokens, do_sample: false, repetition_penalty: 1.05, streamer, stopping_criteria: [stopper] });
   post({ type: 'done', id: req.id, text, ms: Math.round(performance.now() - started) });
 }
 
-self.onmessage = async (e: MessageEvent<AiWorkerRequest>) => {
-  const req = e.data;
+async function handle(req: AiWorkerRequest) {
   try {
     if (req.type === 'load') await load(req);
+    else if (req.type === 'prime') {
+      const t0 = performance.now();
+      post({ type: 'status', text: 'Preparing the prompt…' });
+      const pre = await prefixCache(req.messages, req.messages.length).catch(() => null);
+      post({ type: 'primed', ms: Math.round(performance.now() - t0), cached: !!pre });
+    }
     else if (req.type === 'generate') await generate(req);
     else if (req.type === 'abort') stopper.interrupt();
     else if (req.type === 'unload') {
       await model?.dispose();
       model = null;
       tokenizer = null;
+      prefix = null;
       post({ type: 'unloaded' });
     }
   } catch (err) {
     post({ type: 'error', id: 'id' in req ? req.id : undefined, message: err instanceof Error ? err.message : String(err) });
   }
+}
+
+// One job at a time (the model isn't re-entrant); 'abort' must bypass the queue.
+let queue: Promise<void> = Promise.resolve();
+self.onmessage = (e: MessageEvent<AiWorkerRequest>) => {
+  const req = e.data;
+  if (req.type === 'abort') {
+    stopper.interrupt();
+    return;
+  }
+  queue = queue.then(() => handle(req));
 };

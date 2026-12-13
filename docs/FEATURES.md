@@ -31,6 +31,11 @@
 - Targets are resolved in this order: exact name, then group name, then `selected` / `it`, then geometry tags (`car wheels` means the round parts at the bottom of group "car"), then a partial name match.
   - Plural words act on every match.
   - When several layers `move` together, they keep their offsets from each other.
+- **Speed**:
+  - WebGPU (Chrome and Edge on most desktops) takes seconds per request.
+  - Without WebGPU, the WASM fallback runs on CPU threads, which takes about 60–70 s per request on an 8-thread laptop CPU. That needs the page to be **cross-origin isolated**. Vite dev and preview send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` (`vite.config.ts`). **Configure the same two headers on your static host**, or WASM runs on a single thread and is several times slower.
+  - Generation stops as soon as the JSON object closes.
+  - The worker can cache the static prompt prefix (system prompt plus few-shot examples), but only for weight-only formats (q4, fp16). q8's dynamic activation quantisation gives different answers when the prompt is split.
 - A layer has only one preset. A second looping effect, such as "spin and pulse", becomes keyframes instead.
 
 ## Fades

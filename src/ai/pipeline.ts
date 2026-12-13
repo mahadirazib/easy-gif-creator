@@ -8,6 +8,11 @@ import { buildContext, contextToText } from './context';
 import { executePlan, type ExecResult } from './execute';
 import { parsePlan } from './parse';
 import { buildMessages, type ChatMessage } from './prompt';
+
+/** System prompt + few-shot examples: identical for every request, so the worker caches them. */
+export function staticPrefix(fewShots: number): ChatMessage[] {
+  return buildMessages('', '', [], fewShots).slice(0, 1 + 2 * fewShots);
+}
 import { choosePlan } from './rules';
 
 export function prepareMessages(doc: GifDocument, selectedIds: readonly string[], request: string, history: { user: string; answer: string }[], fewShots: number): ChatMessage[] {

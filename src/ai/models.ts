@@ -24,6 +24,8 @@ export const AI_MODELS: AiModelInfo[] = [
     id: 'HuggingFaceTB/SmolLM2-360M-Instruct',
     label: 'SmolLM2 360M (recommended)',
     size: { webgpu: '≈270 MB', wasm: '≈365 MB' },
+    // WASM: q8 decodes fastest on CPU. (q4 would allow the prompt-prefix cache,
+    // see ai.worker.ts, but its 4-bit matmuls are slower on CPU overall.)
     dtype: { webgpu: 'q4f16', wasm: 'q8' },
     fewShots: 3,
     note: 'Smallest model that follows the JSON format reliably with examples.',

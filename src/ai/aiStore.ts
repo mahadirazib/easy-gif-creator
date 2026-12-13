@@ -111,7 +111,14 @@ export const useAi = create<AiState>((set, get) => {
           set({ statusText: m.text });
           break;
         case 'ready':
-          set({ status: 'ready', device: `${m.device} · ${m.dtype}`, statusText: 'Ready', progress: null });
+          set({ device: `${m.device} · ${m.dtype}`, progress: null });
+          if (m.device.startsWith('wasm')) {
+            // CPU: precompute the prompt prefix so every request only processes its own part.
+            void loadPipeline().then((p) => my === session && w.postMessage({ type: 'prime', messages: p.staticPrefix(info.fewShots) } satisfies AiWorkerRequest));
+          } else set({ status: 'ready', statusText: 'Ready' });
+          break;
+        case 'primed':
+          set({ status: 'ready', statusText: 'Ready' });
           break;
         case 'token':
           set((s) => ({ streaming: s.streaming + m.text }));
@@ -158,7 +165,7 @@ export const useAi = create<AiState>((set, get) => {
     const id = String(seq++);
     return new Promise((resolve, reject) => {
       pending = { id, resolve, reject };
-      worker!.postMessage({ type: 'generate', id, messages, maxTokens: 400, stopAtJsonEnd: true } satisfies AiWorkerRequest);
+      worker!.postMessage({ type: 'generate', id, messages, maxTokens: 400, stopAtJsonEnd: true, staticPrefix: 1 + 2 * modelById(get().modelId).fewShots } satisfies AiWorkerRequest);
     });
   };
 

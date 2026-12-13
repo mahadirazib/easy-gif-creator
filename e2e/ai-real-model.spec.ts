@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { createDocument, layerItem } from './helpers';
+import { createDocument } from './helpers';
 
 /**
  * Runs the REAL on-device model (downloads ≈365 MB on the first run). Opt-in:
@@ -26,7 +26,7 @@ test('real model loads in a worker and turns a request into canvas changes', asy
     await msg.getByText('model output').click();
     console.log(`\n> ${request}\nsource=${await msg.getAttribute('data-source')}\n${await msg.innerText()}`);
   }
-  await expect(layerItem(page, 'Star').or(page.locator('[data-testid="layer-item"]').first())).toBeVisible();
+  await expect(page.getByTestId('layer-item')).toHaveCount(2);
 
   // Turning AI off terminates the worker.
   await page.getByTestId('ai-toggle').click();
