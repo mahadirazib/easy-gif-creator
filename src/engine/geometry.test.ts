@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { boxCorners, layerAABB, pointInBox, unionRects } from './geometry';
 import { snapRect } from './snapping';
 import { frameCount, frameTimes, snapToFrame } from './renderer';
-import { resizeLayer } from '../components/Stage';
+import { resizeLayer as resize, type ResizeHandle } from './transform';
+import type { Layer } from '../types/document';
+import type { Point } from './geometry';
+
+const resizeLayer = (l: Layer, h: ResizeHandle, p: Point, shift: boolean, alt = false) => resize(l, h, p, { keepRatio: shift, fromCenter: alt });
 import { createDocument, createShapeLayer } from './factory';
 
 describe('geometry', () => {

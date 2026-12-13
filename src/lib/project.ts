@@ -4,8 +4,15 @@ import type {
   Background,
   Easing,
   GifDocument,
+  GradientFill,
+  GradientStop,
   ImageLayer,
+  Keyframe,
+  KeyframeEasing,
+  KeyframeTracks,
+  KeyProp,
   Layer,
+  LayerGroup,
   LoopMode,
   ProjectFile,
   ShapeKind,
@@ -14,11 +21,16 @@ import type {
 } from '../types/document';
 import { PRESETS, defaultAnimation } from '../engine/animation';
 import { EASINGS } from '../engine/easing';
+import { KEY_PROPS_BY_TYPE, KEY_PROP_META, newKeyframeId, sortTrack } from '../engine/keyframes';
 import { SHAPE_LABELS } from '../engine/shapes';
-import { DEFAULT_DURATION, DEFAULT_FPS, FONT_FAMILIES, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, newId } from '../engine/factory';
+import { DEFAULT_DURATION, DEFAULT_FPS, FONT_FAMILIES, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, defaultGradient, newId } from '../engine/factory';
+import { MAX_STOPS, MIN_STOPS, sortStops } from '../engine/gradient';
+import { normalizeGroups } from '../engine/groups';
 
-export const PROJECT_VERSION = 1;
-export const PROJECT_APP = 'easy-gif-creator';
+export const PROJECT_VERSION = 2;
+export const PROJECT_APP = 'easy-motion-creator';
+/** Earlier names of the app: their project files still open. */
+export const LEGACY_PROJECT_APPS = ['easy-gif-creator'];
 
 export class ProjectError extends Error {}
 
@@ -41,8 +53,8 @@ export function parseProject(json: string): GifDocument {
     throw new ProjectError('This file is not valid JSON.');
   }
   if (!isObj(raw)) throw new ProjectError('Unrecognised project file.');
-  if (raw.app !== PROJECT_APP || !isObj(raw.document)) {
-    throw new ProjectError('This JSON file is not an Easy GIF Creator project.');
+  if ((raw.app !== PROJECT_APP && !LEGACY_PROJECT_APPS.includes(String(raw.app))) || !isObj(raw.document)) {
+    throw new ProjectError('This JSON file is not an Easy Motion Creator project.');
   }
   if (typeof raw.version === 'number' && raw.version > PROJECT_VERSION) {
     throw new ProjectError('This project was saved with a newer version of the app.');
@@ -65,15 +77,32 @@ export function normalizeDocument(d: Record<string, unknown>): GifDocument {
     seen.add(layer.id);
     layers.push(layer);
   }
-  return {
+  // Masks must point at another existing layer.
+  for (const layer of layers) {
+    if (layer.maskId && (layer.maskId === layer.id || !seen.has(layer.maskId))) layer.maskId = null;
+  }
+  return normalizeGroups({
     width: clampNum(width, MIN_DOC_SIZE, MAX_DOC_SIZE),
     height: clampNum(height, MIN_DOC_SIZE, MAX_DOC_SIZE),
     background: normalizeBackground(d.background),
     layers,
+    groups: normalizeGroupList(d.groups),
     duration,
     fps: clampNum(int(d.fps, DEFAULT_FPS), 1, 50),
     loop: bool(d.loop, true),
-  };
+  });
+}
+
+function normalizeGroupList(g: unknown): LayerGroup[] {
+  if (!Array.isArray(g)) return [];
+  const out: LayerGroup[] = [];
+  const ids = new Set<string>();
+  for (const raw of g) {
+    if (!isObj(raw) || typeof raw.id !== 'string' || !raw.id || ids.has(raw.id)) continue;
+    ids.add(raw.id);
+    out.push({ id: raw.id, name: str(raw.name, 'Group'), collapsed: bool(raw.collapsed, false) });
+  }
+  return out;
 }
 
 function normalizeBackground(b: unknown): Background {
@@ -85,6 +114,47 @@ function normalizeBackground(b: unknown): Background {
     color: str(o.color, '#ffffff'),
     image,
     fit: oneOf(o.fit, ['cover', 'contain', 'stretch'] as const, 'cover'),
+  };
+}
+
+function normalizeKeyframes(k: unknown, type: Layer['type']): KeyframeTracks {
+  const out: KeyframeTracks = {};
+  if (!isObj(k)) return out;
+  const easings = [...Object.keys(EASINGS), 'hold'] as KeyframeEasing[];
+  for (const prop of KEY_PROPS_BY_TYPE[type]) {
+    const raw = k[prop];
+    if (!Array.isArray(raw)) continue;
+    const isColor = KEY_PROP_META[prop as KeyProp].kind === 'color';
+    const track: Keyframe[] = [];
+    const ids = new Set<string>();
+    for (const kf of raw) {
+      if (!isObj(kf) || typeof kf.time !== 'number' || !Number.isFinite(kf.time)) continue;
+      const value = isColor ? (typeof kf.value === 'string' && kf.value ? kf.value : null) : typeof kf.value === 'number' && Number.isFinite(kf.value) ? kf.value : null;
+      if (value === null) continue;
+      let id = typeof kf.id === 'string' && kf.id ? kf.id : newKeyframeId();
+      if (ids.has(id)) id = newKeyframeId();
+      ids.add(id);
+      track.push({ id, time: kf.time, value, easing: oneOf(kf.easing, easings, 'easeInOut') });
+    }
+    if (track.length) out[prop] = sortTrack(track);
+  }
+  return out;
+}
+
+function normalizeGradient(l: Record<string, unknown>, from: string, to: string): GradientFill {
+  const def = defaultGradient(from, to);
+  const stops: GradientStop[] = [];
+  if (Array.isArray(l.gradientStops)) {
+    for (const st of l.gradientStops) {
+      if (!isObj(st) || typeof st.color !== 'string' || !st.color) continue;
+      stops.push({ offset: clampNum(num(st.offset, 0), 0, 1), color: st.color });
+      if (stops.length === MAX_STOPS) break;
+    }
+  }
+  return {
+    fillType: oneOf(l.fillType, ['solid', 'linear', 'radial'] as const, 'solid'),
+    gradientStops: stops.length >= MIN_STOPS ? sortStops(stops) : def.gradientStops,
+    gradientAngle: num(l.gradientAngle, def.gradientAngle),
   };
 }
 
@@ -107,6 +177,11 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
   if (type !== 'shape' && type !== 'text' && type !== 'image') return null;
   const startTime = clampNum(num(l.startTime, 0), 0, duration);
   const endTime = clampNum(num(l.endTime, duration), startTime, duration);
+  // v1 projects had Fade In / Fade Out as presets; they're now per-layer fades.
+  const rawAnim = isObj(l.animation) ? l.animation : {};
+  const legacyFade = rawAnim.preset === 'fadeIn' || rawAnim.preset === 'fadeOut' ? rawAnim.preset : null;
+  const legacyFadeSecs = legacyFade ? 1 / clampNum(num(rawAnim.speed, 1), 0.05, 20) : 0;
+  const animation = normalizeAnimation(legacyFade ? { ...rawAnim, preset: 'none' } : rawAnim);
   const baseLayer = {
     id: typeof l.id === 'string' && l.id ? l.id : newId(),
     name: str(l.name, type),
@@ -116,19 +191,32 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
     height: Math.max(1, num(l.height, 100)),
     rotation: num(l.rotation, 0),
     opacity: clampNum(num(l.opacity, 1), 0, 1),
+    scale: clampNum(num(l.scale, 1), 0, 100),
     visible: bool(l.visible, true),
     locked: bool(l.locked, false),
     startTime,
     endTime: endTime > startTime ? endTime : duration,
-    animation: normalizeAnimation(l.animation),
+    fadeIn: clampNum(num(l.fadeIn, legacyFade === 'fadeIn' ? legacyFadeSecs : 0), 0, MAX_DURATION),
+    fadeOut: clampNum(num(l.fadeOut, legacyFade === 'fadeOut' ? legacyFadeSecs : 0), 0, MAX_DURATION),
+    animation,
+    keyframes: normalizeKeyframes(l.keyframes, type),
+    maskId: typeof l.maskId === 'string' && l.maskId ? l.maskId : null,
+    maskMode: oneOf(l.maskMode, ['inside', 'outside'] as const, 'inside'),
+    groupId: typeof l.groupId === 'string' && l.groupId ? l.groupId : null,
   };
   if (type === 'shape') {
+    const pathData = typeof l.pathData === 'string' ? l.pathData : '';
+    const kind = oneOf(l.shape, Object.keys(SHAPE_LABELS) as ShapeKind[], 'rect');
     const shape: ShapeLayer = {
       ...baseLayer,
       type: 'shape',
-      shape: oneOf(l.shape, Object.keys(SHAPE_LABELS) as ShapeKind[], 'rect'),
+      // A path without outline data can't be drawn: fall back to a rectangle.
+      shape: kind === 'path' && !pathData ? 'rect' : kind,
+      pathData,
+      fillRule: oneOf(l.fillRule, ['nonzero', 'evenodd'] as const, 'nonzero'),
       fill: str(l.fill, '#ef4444'),
       fillEnabled: bool(l.fillEnabled, true),
+      ...normalizeGradient(l, '#f97316', '#db2777'),
       stroke: str(l.stroke, '#111827'),
       strokeWidth: clampNum(num(l.strokeWidth, 0), 0, 500),
       strokeEnabled: bool(l.strokeEnabled, false),
@@ -148,6 +236,7 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
       fontWeight: clampNum(int(l.fontWeight, 400), 100, 900),
       fontStyle: oneOf(l.fontStyle, ['normal', 'italic'] as const, 'normal'),
       color: str(l.color, '#000000'),
+      ...normalizeGradient(l, '#6366f1', '#ec4899'),
       align: oneOf(l.align, ['left', 'center', 'right'] as const, 'center'),
       lineHeight: clampNum(num(l.lineHeight, 1.2), 0.5, 5),
       letterSpacing: clampNum(num(l.letterSpacing, 0), -50, 200),

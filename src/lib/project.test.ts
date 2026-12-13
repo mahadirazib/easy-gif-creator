@@ -28,16 +28,18 @@ describe('project serialization', () => {
 
   it('writes a self-describing envelope', () => {
     const json = JSON.parse(serializeProject(sampleDoc()));
-    expect(json.app).toBe('easy-gif-creator');
-    expect(json.version).toBe(1);
+    expect(json.app).toBe('easy-motion-creator');
+    expect(json.version).toBe(2);
     expect(typeof json.savedAt).toBe('string');
     expect(json.document.layers).toHaveLength(4);
   });
 
   it('rejects invalid JSON and foreign files', () => {
     expect(() => parseProject('{nope')).toThrow(ProjectError);
-    expect(() => parseProject(JSON.stringify({ hello: 'world' }))).toThrow(/not an Easy GIF Creator project/);
-    expect(() => parseProject(JSON.stringify({ app: 'easy-gif-creator', version: 99, document: {} }))).toThrow(/newer version/);
+    expect(() => parseProject(JSON.stringify({ hello: 'world' }))).toThrow(/not an Easy Motion Creator project/);
+    // Files saved before the rename (as Easy GIF Creator) still open.
+    expect(parseProject(JSON.stringify({ app: 'easy-gif-creator', version: 2, document: { width: 50, height: 40 } })).width).toBe(50);
+    expect(() => parseProject(JSON.stringify({ app: 'easy-motion-creator', version: 99, document: {} }))).toThrow(/newer version/);
   });
 
   it('fills in defaults and drops unusable layers', () => {
@@ -64,6 +66,29 @@ describe('project serialization', () => {
     expect(doc.layers[1].id).not.toBe('a'); // duplicate id regenerated
     expect(doc.layers[1].endTime).toBe(doc.duration);
     expect(doc.layers[1].animation.preset).toBe('none');
+  });
+
+  it('round-trips groups and custom paths, repairing bad group data', () => {
+    let doc = createDocument(200, 200);
+    const a = createShapeLayer(doc, 'path', { id: 'a', pathData: 'M0 0L10 0L10 10Z', fillRule: 'evenodd', groupId: 'g' });
+    const b = createShapeLayer(doc, 'rect', { id: 'b' });
+    const c = createShapeLayer(doc, 'rect', { id: 'c', groupId: 'g' });
+    doc = { ...doc, layers: [a, b, c], groups: [{ id: 'g', name: 'Logo', collapsed: true }] };
+    const back = parseProject(serializeProject(doc));
+    // Members are pulled together; everything else survives.
+    expect(back.layers.map((l) => l.id)).toEqual(['b', 'a', 'c']);
+    expect(back.groups).toEqual([{ id: 'g', name: 'Logo', collapsed: true }]);
+    expect(back.layers[1]).toMatchObject({ shape: 'path', pathData: 'M0 0L10 0L10 10Z', fillRule: 'evenodd', groupId: 'g' });
+
+    const broken = parseProject(
+      JSON.stringify({
+        app: 'easy-gif-creator',
+        version: 2,
+        document: { width: 100, height: 100, groups: [{ id: 'empty' }, 'junk'], layers: [{ type: 'shape', id: 'x', shape: 'path', groupId: 'missing' }] },
+      }),
+    );
+    expect(broken.groups).toEqual([]); // the only valid group has no members
+    expect(broken.layers[0]).toMatchObject({ shape: 'rect', groupId: null }); // path without data → rect
   });
 
   it('requires dimensions', () => {

@@ -17,8 +17,22 @@ export function trackErrors(page: Page): string[] {
   return errors;
 }
 
-/** Opens the app and creates a document via the startup dialog. */
-export async function createDocument(page: Page, width = 500, height = 500, bg: 'color' | 'transparent' = 'color') {
+export const SECTIONS = ['layers', 'properties', 'mask', 'timing', 'animation'] as const;
+
+/** Turns on every sidebar section (only Layers + Properties are on by default). */
+export async function showAllSections(page: Page) {
+  for (const id of SECTIONS) {
+    const btn = page.getByTestId(`section-toggle-${id}`);
+    if ((await btn.getAttribute('aria-pressed')) !== 'true') await btn.click();
+    await expect(btn).toHaveAttribute('aria-pressed', 'true');
+  }
+}
+
+/**
+ * Opens the app and creates a document via the startup dialog. Most specs drive
+ * the Mask / Timing / Animation sections, so they're shown unless `defaultSections`.
+ */
+export async function createDocument(page: Page, width = 500, height = 500, bg: 'color' | 'transparent' = 'color', defaultSections = false) {
   await page.goto('/');
   const dialog = page.getByTestId('new-document-dialog');
   await expect(dialog).toBeVisible();
@@ -28,6 +42,7 @@ export async function createDocument(page: Page, width = 500, height = 500, bg: 
   await page.getByTestId('new-doc-create').click();
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('doc-dimensions')).toHaveText(`${width} × ${height} px`);
+  if (!defaultSections) await showAllSections(page);
 }
 
 export async function fillNumber(input: Locator, value: number | string) {

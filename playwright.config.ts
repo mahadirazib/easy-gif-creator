@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 // E2E_DEV=1 runs against the Vite dev server (React dev warnings enabled) instead of the production build.
 const DEV = !!process.env.E2E_DEV;
-const PORT = DEV ? 5174 : 4173;
+const PORT = Number(process.env.E2E_PORT) || (DEV ? 5174 : 4173);
 
 export default defineConfig({
   testDir: './e2e',

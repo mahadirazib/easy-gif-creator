@@ -1,5 +1,5 @@
 import { nanoid } from 'nanoid';
-import type { Background, GifDocument, ImageLayer, Layer, ShapeKind, ShapeLayer, TextLayer } from '../types/document';
+import type { Background, GifDocument, GradientFill, ImageLayer, Layer, ShapeKind, ShapeLayer, TextLayer } from '../types/document';
 import { defaultAnimation } from './animation';
 import { SHAPE_LABELS } from './shapes';
 import { measureText } from './text';
@@ -44,6 +44,7 @@ export function createDocument(width = 500, height = 500, background: Background
     height,
     background,
     layers: [],
+    groups: [],
     duration: DEFAULT_DURATION,
     fps: DEFAULT_FPS,
     loop: true,
@@ -70,11 +71,30 @@ function base(doc: GifDocument, name: string): Omit<Layer, 'type'> {
     height: 100,
     rotation: 0,
     opacity: 1,
+    scale: 1,
     visible: true,
     locked: false,
     startTime: 0,
     endTime: doc.duration,
+    fadeIn: 0,
+    fadeOut: 0,
     animation: defaultAnimation(),
+    keyframes: {},
+    maskId: null,
+    maskMode: 'inside',
+    groupId: null,
+  };
+}
+
+/** A solid fill with a ready-to-use two-colour gradient waiting behind it. */
+export function defaultGradient(from: string, to: string): GradientFill {
+  return {
+    fillType: 'solid',
+    gradientStops: [
+      { offset: 0, color: from },
+      { offset: 1, color: to },
+    ],
+    gradientAngle: 90,
   };
 }
 
@@ -82,6 +102,7 @@ const SHAPE_NAMES: Record<ShapeKind, string> = {
   ...SHAPE_LABELS,
   circle: 'Circle',
   roundRect: 'Rounded Rect',
+  path: 'Path',
 };
 
 export function createShapeLayer(doc: GifDocument, shape: ShapeKind, partial: Partial<ShapeLayer> = {}): ShapeLayer {
@@ -100,12 +121,15 @@ export function createShapeLayer(doc: GifDocument, shape: ShapeKind, partial: Pa
     height,
     fill: '#ef4444',
     fillEnabled: !isLine,
+    ...defaultGradient('#f97316', '#db2777'),
     stroke: '#111827',
     strokeWidth: isLine ? 6 : 8,
     strokeEnabled: isLine,
     cornerRadius: Math.round(size * 0.15),
     points: shape === 'polygon' ? 6 : 5,
     innerRatio: 0.45,
+    pathData: '',
+    fillRule: 'nonzero',
     ...partial,
   };
   return layer;
@@ -121,6 +145,7 @@ export function createTextLayer(doc: GifDocument, text = 'Your text', partial: P
     fontWeight: 700,
     fontStyle: 'normal',
     color: '#111827',
+    ...defaultGradient('#6366f1', '#ec4899'),
     align: 'center',
     lineHeight: 1.2,
     letterSpacing: 0,
@@ -181,17 +206,26 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/**
+ * After cloning a set of layers together, point each clone's mask at the cloned
+ * mask (when the mask was copied too), so a copied "photo + circle mask" pair
+ * stays a pair instead of both photos sharing the original circle.
+ */
+export function remapMasks(originals: Layer[], clones: Layer[]): void {
+  const map = new Map(originals.map((o, i) => [o.id, clones[i].id]));
+  for (const c of clones) if (c.maskId && map.has(c.maskId)) c.maskId = map.get(c.maskId)!;
+}
+
 export function cloneLayer(layer: Layer, doc: GifDocument, offset = 12): Layer {
   const copyName = `${layer.name} copy`;
   let name = copyName;
   let i = 2;
   const names = new Set(doc.layers.map((l) => l.name));
   while (names.has(name)) name = `${copyName} ${i++}`;
-  return {
-    ...structuredClone(layer),
-    id: newId(),
-    name,
-    x: layer.x + offset,
-    y: layer.y + offset,
-  } as Layer;
+  const copy = structuredClone(layer);
+  for (const prop of ['x', 'y'] as const) {
+    copy.keyframes[prop] = copy.keyframes[prop]?.map((k) => ({ ...k, value: (k.value as number) + offset }));
+    if (!copy.keyframes[prop]) delete copy.keyframes[prop];
+  }
+  return { ...copy, id: newId(), name, x: layer.x + offset, y: layer.y + offset } as Layer;
 }

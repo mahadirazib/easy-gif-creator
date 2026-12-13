@@ -4,7 +4,7 @@ import { createDocument, trackErrors } from './helpers';
 test('app boots with the new-document dialog and no errors', async ({ page }) => {
   const errors = trackErrors(page);
   await page.goto('/');
-  await expect(page).toHaveTitle('Easy GIF Creator');
+  await expect(page).toHaveTitle('Easy Motion Creator');
   await expect(page.getByTestId('new-document-dialog')).toBeVisible();
   await page.screenshot({ path: 'test-results/screens/01-startup.png' });
   await page.getByTestId('new-doc-cancel').click();

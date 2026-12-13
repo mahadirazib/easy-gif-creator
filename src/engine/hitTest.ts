@@ -37,7 +37,7 @@ export function hitsLayer(layer: Layer, p: Point, tolerance: number): boolean {
   const path = new Path2D();
   traceShape(path, layer, layer.width, layer.height, stroke && !isLine ? layer.strokeWidth / 2 : 0);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  if (fill && ctx.isPointInPath(path, lx, ly)) return true;
+  if (fill && ctx.isPointInPath(path, lx, ly, layer.shape === 'path' ? layer.fillRule : 'nonzero')) return true;
   if (stroke) {
     ctx.lineWidth = layer.strokeWidth + tolerance * 2 + (isLine ? 8 : 0);
     ctx.lineJoin = 'round';

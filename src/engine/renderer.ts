@@ -2,6 +2,8 @@ import type { Background, GifDocument, ImageLayer, Layer, ShapeLayer, TextLayer 
 import { computeAnimationState, isLayerActive, type AnimationState } from './animation';
 import { DEG } from './geometry';
 import { getImage } from './imageCache';
+import { fadeFactor, resolveLayer } from './keyframes';
+import { fillStyleFor } from './gradient';
 import { traceShape } from './shapes';
 import { fontString, textLines, textPadding } from './text';
 
@@ -14,6 +16,19 @@ export interface RenderOptions {
   resolveImage?: ImageResolver;
   /** Skip these layer ids (e.g. while editing text inline). */
   hiddenIds?: ReadonlySet<string>;
+  /**
+   * Editor only: mask layers to also draw as a faint ghost so they can be seen
+   * while being positioned. Never set for export.
+   */
+  ghostMaskIds?: ReadonlySet<string>;
+}
+
+/** Ids of layers that some other layer uses as its mask. Those aren't drawn themselves. */
+export function maskLayerIds(doc: GifDocument): Set<string> {
+  const ids = new Set(doc.layers.map((l) => l.id));
+  const out = new Set<string>();
+  for (const l of doc.layers) if (l.maskId && l.maskId !== l.id && ids.has(l.maskId)) out.add(l.maskId);
+  return out;
 }
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -41,12 +56,93 @@ export function renderFrame(ctx: Ctx, doc: GifDocument, t: number, opts: RenderO
 
   drawBackground(ctx, doc, doc.background, resolve);
 
+  const masks = maskLayerIds(doc);
+  const byId = new Map(doc.layers.map((l) => [l.id, l]));
   for (const layer of doc.layers) {
     if (opts.hiddenIds?.has(layer.id)) continue;
+    if (masks.has(layer.id)) {
+      // A mask is a stencil, not artwork. In the editor it can be ghosted while selected.
+      if (opts.ghostMaskIds?.has(layer.id) && isLayerActive(layer, t)) drawAnimated(ctx, layer, t, doc, resolve, 0.35);
+      continue;
+    }
     if (!isLayerActive(layer, t)) continue;
-    const anim = computeAnimationState(layer, t, doc);
-    drawLayer(ctx, layer, anim, resolve);
+    const mask = layer.maskId && layer.maskId !== layer.id ? byId.get(layer.maskId) : undefined;
+    if (mask) drawMasked(ctx, layer, mask, layer.maskMode, t, doc, resolve);
+    else drawAnimated(ctx, layer, t, doc, resolve);
   }
+  ctx.restore();
+}
+
+/** Draws a layer at time t: keyframes set the base values; preset, static scale and fades stack on top. */
+function drawAnimated(ctx: Ctx, layer: Layer, t: number, doc: GifDocument, resolve: ImageResolver, alpha = 1): void {
+  const resolved = resolveLayer(layer, t);
+  const anim = computeAnimationState(resolved, t, doc);
+  anim.scale *= resolved.scale;
+  anim.opacity *= fadeFactor(resolved, t) * alpha;
+  drawLayer(ctx, resolved, anim, resolve);
+}
+
+// Two reusable scratch canvases for masking (one per rendering context: main thread or worker).
+type Scratch = { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: Ctx };
+let scratch: [Scratch, Scratch] | null = null;
+
+function makeScratch(w: number, h: number): Scratch | null {
+  const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: w, height: h }) : null;
+  const ctx = canvas?.getContext('2d') as Ctx | null | undefined;
+  return canvas && ctx ? { canvas, ctx } : null;
+}
+
+function getScratch(w: number, h: number): [Scratch, Scratch] | null {
+  if (!scratch) {
+    const a = makeScratch(w, h);
+    const b = makeScratch(w, h);
+    if (!a || !b) return null;
+    scratch = [a, b];
+  }
+  for (const s of scratch) {
+    if (s.canvas.width !== w || s.canvas.height !== h) {
+      s.canvas.width = w;
+      s.canvas.height = h;
+    }
+  }
+  return scratch;
+}
+
+function prepare(s: Scratch, from: Ctx): void {
+  s.ctx.setTransform(1, 0, 0, 1, 0, 0);
+  s.ctx.globalAlpha = 1;
+  s.ctx.globalCompositeOperation = 'source-over';
+  s.ctx.clearRect(0, 0, s.canvas.width, s.canvas.height);
+  s.ctx.setTransform(from.getTransform());
+  s.ctx.imageSmoothingEnabled = true;
+  s.ctx.imageSmoothingQuality = 'high';
+}
+
+/**
+ * Draws `layer` through `mask`: the layer and the mask are rendered on their own
+ * canvases, the mask's alpha keeps (inside) or removes (outside) the layer's pixels,
+ * and the result is composited onto the frame. A mask outside its time window is empty.
+ */
+function drawMasked(ctx: Ctx, layer: Layer, mask: Layer, mode: 'inside' | 'outside', t: number, doc: GifDocument, resolve: ImageResolver): void {
+  const pair = getScratch(ctx.canvas.width, ctx.canvas.height);
+  if (!pair) {
+    drawAnimated(ctx, layer, t, doc, resolve);
+    return;
+  }
+  const [content, stencil] = pair;
+  prepare(content, ctx);
+  drawAnimated(content.ctx, layer, t, doc, resolve);
+  prepare(stencil, ctx);
+  if (isLayerActive(mask, t)) drawAnimated(stencil.ctx, mask, t, doc, resolve);
+  content.ctx.setTransform(1, 0, 0, 1, 0, 0);
+  content.ctx.globalCompositeOperation = mode === 'inside' ? 'destination-in' : 'destination-out';
+  content.ctx.drawImage(stencil.canvas, 0, 0);
+  content.ctx.globalCompositeOperation = 'source-over';
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(content.canvas, 0, 0);
   ctx.restore();
 }
 
@@ -103,8 +199,8 @@ function drawShape(ctx: Ctx, layer: ShapeLayer): void {
   ctx.beginPath();
   traceShape(ctx as CanvasRenderingContext2D, layer, layer.width, layer.height, inset);
   if (layer.fillEnabled && !isLine) {
-    ctx.fillStyle = layer.fill;
-    ctx.fill();
+    ctx.fillStyle = fillStyleFor(ctx, layer, layer.fill, layer.width, layer.height);
+    ctx.fill(layer.shape === 'path' ? layer.fillRule : 'nonzero');
   }
   if (stroke && layer.strokeWidth > 0) {
     ctx.lineWidth = layer.strokeWidth;
@@ -125,6 +221,8 @@ function drawText(ctx: Ctx, layer: TextLayer): void {
   ctx.textBaseline = 'middle';
   const x = layer.align === 'left' ? -layer.width / 2 + pad : layer.align === 'right' ? layer.width / 2 - pad : 0;
   const top = -layer.height / 2 + pad;
+  // One gradient across the whole text box, so multi-line text shares it.
+  const fill = fillStyleFor(ctx, layer, layer.color, layer.width, layer.height);
 
   lines.forEach((line, i) => {
     const y = top + lineH * (i + 0.5);
@@ -143,7 +241,7 @@ function drawText(ctx: Ctx, layer: TextLayer): void {
       // Only cast the shadow once (from the outline).
       ctx.shadowColor = 'transparent';
     }
-    ctx.fillStyle = layer.color;
+    ctx.fillStyle = fill;
     ctx.fillText(line, x, y);
     ctx.shadowColor = 'transparent';
   });

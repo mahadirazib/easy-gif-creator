@@ -14,7 +14,9 @@ export type ShapeKind =
   | 'polygon'
   | 'heart'
   | 'arrow'
-  | 'line';
+  | 'line'
+  /** Free-form outline, e.g. imported from an SVG file (see ShapeLayer.pathData). */
+  | 'path';
 
 export type AnimationPreset =
   | 'none'
@@ -22,9 +24,9 @@ export type AnimationPreset =
   | 'bounce'
   | 'spin'
   | 'spinReverse'
-  | 'fadeIn'
-  | 'fadeOut'
   | 'blink'
+  | 'scaleUpFade'
+  | 'scaleDownFade'
   | 'slideInLeft'
   | 'slideInRight'
   | 'slideInTop'
@@ -58,6 +60,55 @@ export interface AnimationSettings {
   delay: number;
 }
 
+/** Keyframe easing: how the value travels from this keyframe to the next. */
+export type KeyframeEasing = Easing | 'hold';
+
+/** Properties that can be animated with keyframes. */
+export type KeyProp =
+  | 'x'
+  | 'y'
+  | 'scale'
+  | 'rotation'
+  | 'opacity'
+  | 'fill'
+  | 'stroke'
+  | 'strokeWidth'
+  | 'color'
+  | 'strokeColor'
+  | 'gradientAngle';
+
+export interface Keyframe {
+  id: string;
+  /** Seconds, relative to the layer's startTime (keyframes move with the layer). */
+  time: number;
+  /** Number for numeric props, CSS colour string for colour props. */
+  value: number | string;
+  easing: KeyframeEasing;
+}
+
+export type KeyframeTracks = Partial<Record<KeyProp, Keyframe[]>>;
+
+/** How a shape's fill / a text's colour is painted. */
+export type FillType = 'solid' | 'linear' | 'radial';
+
+export interface GradientStop {
+  /** 0..1 along the gradient. */
+  offset: number;
+  color: string;
+}
+
+/** Gradient settings shared by shapes and text (used when fillType isn't 'solid'). */
+export interface GradientFill {
+  fillType: FillType;
+  /** Sorted by offset, at least two. */
+  gradientStops: GradientStop[];
+  /** Degrees, CSS convention: 0 = bottom→top, 90 = left→right. Linear only. */
+  gradientAngle: number;
+}
+
+/** inside: the layer only shows where the mask is opaque. outside: the mask cuts a hole. */
+export type MaskMode = 'inside' | 'outside';
+
 export interface BaseLayer {
   id: string;
   name: string;
@@ -71,15 +122,30 @@ export interface BaseLayer {
   rotation: number;
   /** 0..1 */
   opacity: number;
+  /** Uniform scale around the centre (1 = 100%). */
+  scale: number;
   visible: boolean;
   locked: boolean;
   /** Seconds — the layer is shown while startTime <= t < endTime. */
   startTime: number;
   endTime: number;
+  /** Seconds of fade-in after startTime / fade-out before endTime (0 = none). Stacks with the preset. */
+  fadeIn: number;
+  fadeOut: number;
   animation: AnimationSettings;
+  /** Keyframed properties override the static value of that property. */
+  keyframes: KeyframeTracks;
+  /**
+   * Another layer used as this layer's mask (track matte). The mask layer itself
+   * isn't drawn; its shape, opacity and animation define what's visible.
+   */
+  maskId: string | null;
+  maskMode: MaskMode;
+  /** The group (GifDocument.groups) this layer belongs to. Group members are contiguous in z-order. */
+  groupId: string | null;
 }
 
-export interface ShapeLayer extends BaseLayer {
+export interface ShapeLayer extends BaseLayer, GradientFill {
   type: 'shape';
   shape: ShapeKind;
   fill: string;
@@ -93,11 +159,19 @@ export interface ShapeLayer extends BaseLayer {
   points: number;
   /** Star inner radius ratio 0.1..0.95 */
   innerRatio: number;
+  /**
+   * Outline for shape 'path': absolute SVG path data (M/L/C/Z). It's scaled to
+   * fill the layer box, so any coordinate space works. Kept when switching to
+   * another shape so you can switch back.
+   */
+  pathData: string;
+  /** How overlapping sub-paths fill (holes in letters / icons usually need 'evenodd'). */
+  fillRule: 'nonzero' | 'evenodd';
 }
 
 export type TextAlign = 'left' | 'center' | 'right';
 
-export interface TextLayer extends BaseLayer {
+export interface TextLayer extends BaseLayer, GradientFill {
   type: 'text';
   text: string;
   fontFamily: string;
@@ -139,12 +213,22 @@ export interface Background {
   fit: BackgroundFit;
 }
 
+/** A named set of layers that select, move, scale, hide and lock together. */
+export interface LayerGroup {
+  id: string;
+  name: string;
+  /** Layers panel only: members are folded away. */
+  collapsed: boolean;
+}
+
 export interface GifDocument {
   width: number;
   height: number;
   background: Background;
   /** Bottom → top z-order. */
   layers: Layer[];
+  /** Layer groups (one level, no nesting). Membership lives on Layer.groupId. */
+  groups: LayerGroup[];
   /** Seconds. */
   duration: number;
   fps: number;
@@ -153,7 +237,8 @@ export interface GifDocument {
 }
 
 export interface ProjectFile {
-  app: 'easy-gif-creator';
+  /** 'easy-gif-creator' is the app's former name (older files). */
+  app: 'easy-motion-creator' | 'easy-gif-creator';
   version: number;
   savedAt: string;
   document: GifDocument;

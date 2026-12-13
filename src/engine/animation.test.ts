@@ -80,18 +80,23 @@ describe('computeAnimationState', () => {
     expect(computeAnimationState(l, 0.3, doc).opacity).toBe(0);
   });
 
-  it('fadeIn goes 0 → 1 and holds', () => {
-    const l = layerWith('fadeIn');
-    expect(computeAnimationState(l, 0, doc).opacity).toBe(0);
-    expect(computeAnimationState(l, 0.5, doc).opacity).toBeGreaterThan(0);
-    expect(computeAnimationState(l, 2, doc).opacity).toBe(1);
+  it('scaleUpFade grows while fading out, then repeats', () => {
+    const l = layerWith('scaleUpFade'); // 1 cycle/s
+    expect(computeAnimationState(l, 0, doc)).toMatchObject({ scale: 1, opacity: 1 });
+    const mid = computeAnimationState(l, 0.5, doc);
+    expect(mid.scale).toBeGreaterThan(1);
+    expect(mid.opacity).toBeLessThan(1);
+    expect(computeAnimationState(l, 0.999, doc).opacity).toBeLessThan(0.01);
+    expect(computeAnimationState(l, 1, doc)).toMatchObject({ scale: 1, opacity: 1 });
   });
 
-  it('fadeOut is relative to the end of the layer', () => {
-    const l = { ...layerWith('fadeOut'), startTime: 0, endTime: 3 };
-    expect(computeAnimationState(l, 1, doc).opacity).toBe(1);
-    expect(computeAnimationState(l, 2.5, doc).opacity).toBeLessThan(1);
-    expect(computeAnimationState(l, 2.999, doc).opacity).toBeLessThan(0.01);
+  it('scaleDownFade shrinks while fading, and holds the end state when played once', () => {
+    const l = layerWith('scaleDownFade');
+    const mid = computeAnimationState(l, 0.5, doc);
+    expect(mid.scale).toBeLessThan(1);
+    expect(mid.opacity).toBeLessThan(1);
+    l.animation.loop = 'once';
+    expect(computeAnimationState(l, 2, doc).opacity).toBe(0);
   });
 
   it('slide-in starts fully off canvas and ends in place', () => {
@@ -119,10 +124,10 @@ describe('computeAnimationState', () => {
   });
 
   it('delay postpones the effect', () => {
-    const l = layerWith('fadeIn');
+    const l = layerWith('pulse');
     l.animation.delay = 1;
-    expect(computeAnimationState(l, 0.5, doc).opacity).toBe(0);
-    expect(computeAnimationState(l, 2.5, doc).opacity).toBe(1);
+    expect(computeAnimationState(l, 0.5, doc).scale).toBe(1);
+    expect(computeAnimationState(l, 1.5, doc).scale).toBeCloseTo(1.15);
   });
 
   it('play-once periodic effects rest after one cycle', () => {
@@ -139,7 +144,7 @@ describe('computeAnimationState', () => {
 
 describe('presetSettings / fitSpeedToLifetime', () => {
   it('periodic presets fit a whole number of cycles in the lifetime', () => {
-    for (const p of ['pulse', 'spin', 'float', 'shake', 'wiggle', 'blink', 'bounce'] as AnimationPreset[]) {
+    for (const p of ['pulse', 'spin', 'float', 'shake', 'wiggle', 'blink', 'bounce', 'scaleUpFade', 'scaleDownFade'] as AnimationPreset[]) {
       const s = presetSettings(p, 2.5);
       const cycles = s.speed * 2.5;
       expect(Math.abs(cycles - Math.round(cycles))).toBeLessThan(0.01);
