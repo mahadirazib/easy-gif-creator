@@ -8,8 +8,9 @@
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Vite dev server on http://localhost:5173 |
-| `npm run build` | `tsc --noEmit` + production build into `dist/` |
+| `npm run dev` | Vite dev server on http://localhost:5173 (builds the icon library first if needed) |
+| `npm run build` | `tsc --noEmit` + production build into `dist/` (builds the icon library first if needed) |
+| `npm run icons` | Rebuild `public/icons/` from the `@iconify-json/*` packages (~50 s; normally skipped while the package versions are unchanged) |
 | `npm run preview` | Serve `dist/` |
 | `npm run typecheck` | Type-check only |
 | `npm test` | Vitest unit tests (jsdom) |

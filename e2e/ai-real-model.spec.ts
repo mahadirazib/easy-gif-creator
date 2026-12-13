@@ -10,14 +10,14 @@ test.skip(!process.env.AI_REAL, 'set AI_REAL=1 to download and run the real mode
 if (process.env.AI_WEBGPU) test.use({ launchOptions: { args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist'] } });
 
 test('real model loads in a worker and turns a request into canvas changes', async ({ page }) => {
-  test.setTimeout(900_000);
+  test.setTimeout(1_800_000);
   await createDocument(page, 500, 500);
   await page.getByTestId('ai-toggle').click();
   await expect(page.getByTestId('ai-progress')).toBeVisible();
   await expect(page.getByTestId('ai-device')).toBeVisible({ timeout: 840_000 });
   console.log('device:', await page.getByTestId('ai-device').textContent());
 
-  for (const request of ['Add a yellow star in the center and make it spin', 'add a small blue circle at the top left that bounces']) {
+  for (const request of ['Add a yellow star in the center and make it spin', 'add a small blue circle at the top left that bounces', 'add "70% Off" at the center and make it wigle', 'add a rocket icon on the left that draws itself', 'add background music']) {
     const before = await page.getByTestId('ai-msg-assistant').count();
     await page.getByTestId('ai-input').fill(request);
     await page.getByTestId('ai-input').press('Enter');
@@ -26,7 +26,9 @@ test('real model loads in a worker and turns a request into canvas changes', asy
     await msg.getByText('model output').click();
     console.log(`\n> ${request}\nsource=${await msg.getAttribute('data-source')}\n${await msg.innerText()}`);
   }
-  await expect(page.getByTestId('layer-item')).toHaveCount(2);
+  expect(await page.getByTestId('layer-item').count()).toBeGreaterThanOrEqual(4);
+  await expect(page.getByTestId('ai-msg-assistant').last()).toContainText(/can.?t|cannot|not able|unable|sound|music/i);
+  await expect(page.getByTestId('layer-item').filter({ hasText: '70% Off' })).toBeVisible();
 
   // Turning AI off terminates the worker.
   await page.getByTestId('ai-toggle').click();

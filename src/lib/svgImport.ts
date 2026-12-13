@@ -203,7 +203,8 @@ function attrPath(el: Element): string | null {
 // ---- main ----------------------------------------------------------------------------------
 
 /** Parses SVG markup into layers for `doc`. Throws SvgImportError when it can't. */
-export function svgToLayers(source: string, doc: GifDocument): SvgImportResult {
+/** `fitShare`: the artwork is scaled to fit this share of the canvas (0.8 for files, smaller for icons). */
+export function svgToLayers(source: string, doc: GifDocument, fitShare = 0.8): SvgImportResult {
   const xml = new DOMParser().parseFromString(source, 'image/svg+xml');
   const root = xml.documentElement;
   if (!root || root.localName !== 'svg' || xml.getElementsByTagName('parsererror').length) throw new SvgImportError('The SVG file could not be read.');
@@ -357,7 +358,7 @@ export function svgToLayers(source: string, doc: GifDocument): SvgImportResult {
     const y0 = Math.min(...all.map((b) => b.y));
     region = { x: x0, y: y0, width: Math.max(1, Math.max(...all.map((b) => b.x + b.width)) - x0), height: Math.max(1, Math.max(...all.map((b) => b.y + b.height)) - y0) };
   }
-  const k = Math.min((doc.width * 0.8) / region.width, (doc.height * 0.8) / region.height);
+  const k = Math.min((doc.width * fitShare) / region.width, (doc.height * fitShare) / region.height);
   const fit: Matrix = [k, 0, 0, k, doc.width / 2 - (region.x + region.width / 2) * k, doc.height / 2 - (region.y + region.height / 2) * k];
 
   const layers: Layer[] = [];

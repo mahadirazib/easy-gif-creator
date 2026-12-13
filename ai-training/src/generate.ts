@@ -11,7 +11,9 @@ import { createDocument, createShapeLayer, createTextLayer } from '../../src/eng
 import { groupLayers } from '../../src/engine/groups';
 import type { GifDocument, Layer } from '../../src/types/document';
 import { buildContext, contextToText } from '../../src/ai/context';
-import { executePlan } from '../../src/ai/execute';
+import { executePlan, iconKey } from '../../src/ai/execute';
+
+const STUB_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" color="currentColor"><g fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20L12 4L20 20Z"/><circle cx="12" cy="15" r="2"/></g></svg>';
 import { parsePlan } from '../../src/ai/parse';
 import { SYSTEM_PROMPT, userTurn } from '../../src/ai/prompt';
 import type { AiAction } from '../../src/ai/schema';
@@ -179,15 +181,18 @@ const createShape: Gen = (s) => {
   return { request, actions, reply: effect ? `Added a ${color} ${word} that will ${effect[0]}.` : `Added a ${color} ${word}.` };
 };
 
-const createText: Gen = () => {
-  const text = pick(['Hello', 'Big Sale', 'Welcome!', 'Coming soon', 'Thank you', 'Level up', 'Happy Birthday']);
-  const color = pick(COLORS);
+const createText: Gen = (s) => {
+  const text = pick(['Hello', 'Big Sale', 'Welcome!', 'Coming soon', 'Thank you', 'Level up', 'Happy Birthday', '70% Off', '50% OFF!', 'Free Shipping', 'New!', '$9.99', 'Buy 1 Get 1', 'Spin to Win', 'Red Friday']);
+  if (s.doc.layers.some((l) => l.name === text)) return null;
+  const color = chance(0.6) ? pick(COLORS) : null;
   const [posText, pos] = pick(POSITIONS);
-  const effect = chance(0.6) ? pick(EFFECTS.filter((e) => /fade|slide|zoom|bounce|pulse/.test(e[1]))) : null;
-  const request = `${pick(['Add', 'Write', 'Put'])} the text "${text}" in ${color} ${posText}${effect ? ` and ${effect[0]}` : ''}`;
-  const actions: AiAction[] = [{ action: 'create_text', text, color, at: pos as 'center', name: text }];
+  const [sizeText, size] = chance(0.3) ? pick(SIZES.filter((x) => x[0])) : ['', ''];
+  const effect = chance(0.7) ? pick(EFFECTS) : null;
+  const intro = pick([`${pick(['Add', 'Write', 'Put'])} the text "${text}"`, `add "${text}"`, `Add ${sizeText ? `${sizeText} ` : ''}text "${text}"`, `put '${text}'`]);
+  const request = `${intro}${color ? ` in ${color}` : ''} ${posText}${effect ? `${pick([' and make it ', ' that will ', ', then '])}${effect[0]}` : ''}`;
+  const actions: AiAction[] = [{ action: 'create_text', text, ...(color ? { color } : {}), ...(sizeText && intro.includes(`${sizeText} text`) ? { size: size as 'medium' } : {}), at: pos as 'center', name: text }];
   if (effect) actions.push({ action: 'animate', target: text, effect: effect[1] as 'spin' });
-  return { request, actions, reply: `Added "${text}".` };
+  return { request, actions, reply: `Added "${text}"${effect ? ` that will ${effect[0]}` : ''}.` };
 };
 
 const animateExisting: Gen = (s) => {
@@ -281,6 +286,307 @@ const pulseKeyframes: Gen = (s) => {
   };
 };
 
+// ---- custom animation (not a preset): multi-point paths and keyframes ------------------------
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const centre = (l: Layer) => ({ x: Math.round(l.x + l.width / 2), y: Math.round(l.y + l.height / 2) });
+const plainLayers = (s: Scene) => s.doc.layers.filter((x) => !x.groupId);
+
+/** "Move X in an arc / zigzag / circle / through A, B and C": `move` with `via`. */
+const customPath: Gen = (s) => {
+  const l = plainLayers(s);
+  if (!l.length) return null;
+  const layer = pick(l);
+  const W = s.doc.width;
+  const H = s.doc.height;
+  const end = chance(0.6) ? s.doc.duration : int(1, s.doc.duration);
+  const inTime = end !== s.doc.duration ? ` in ${end} seconds` : '';
+  const base = { action: 'move' as const, target: layer.name, start: 0, end };
+  const kind = pick(['arc', 'arcDown', 'zigzag', 'circle', 'through', 'corners', 'wave']);
+  switch (kind) {
+    case 'arc':
+      return {
+        request: `${pick(['Move', 'Throw', 'Jump'])} the ${layer.name} ${pick(['in an arc', 'along a curve', 'in a rainbow arc'])} from left to right${inTime}`,
+        actions: [{ ...base, from: 'left', via: ['top'], to: 'right' }],
+        reply: `The ${layer.name} arcs from left to right.`,
+      };
+    case 'arcDown':
+      return {
+        request: `Make the ${layer.name} swoop down from the top left to the top right${inTime}`,
+        actions: [{ ...base, from: 'top-left', via: ['bottom'], to: 'top-right' }],
+        reply: `The ${layer.name} swoops down and back up.`,
+      };
+    case 'zigzag': {
+      const n = pick([2, 3, 4]);
+      const via = Array.from({ length: n * 2 - 1 }, (_, i) => ({ x: Math.round((W * (i + 1)) / (n * 2)), y: Math.round(H * (i % 2 ? 0.7 : 0.3)) }));
+      return {
+        request: `Move the ${layer.name} in a zigzag from left to right${inTime}`,
+        actions: [{ ...base, from: 'left', via, to: 'right', smooth: false }],
+        reply: `The ${layer.name} zigzags across.`,
+      };
+    }
+    case 'wave': {
+      const via = [0.2, 0.4, 0.6, 0.8].map((t, i) => ({ x: Math.round(W * t), y: Math.round(H * (i % 2 ? 0.65 : 0.35)) }));
+      return {
+        request: `Make the ${layer.name} move in a ${pick(['wave', 'wavy line', 'snake-like path'])} across the canvas${inTime}`,
+        actions: [{ ...base, from: 'left', via, to: 'right', smooth: true }],
+        reply: `The ${layer.name} waves across.`,
+      };
+    }
+    case 'circle':
+      return {
+        request: `Make the ${layer.name} ${pick(['go around in a circle', 'orbit the center', 'move in a loop around the canvas'])}${inTime}`,
+        actions: [{ ...base, from: 'top', via: ['right', 'bottom', 'left'], to: 'top', smooth: true }],
+        reply: `The ${layer.name} circles around.`,
+      };
+    case 'through': {
+      const [a, b, c] = [pick(POSITIONS), pick(POSITIONS), pick(POSITIONS)];
+      if (a[1] === b[1] || b[1] === c[1]) return null;
+      const say = (p: [string, string]) => p[0].replace(/^(in|at|on) /, '');
+      return {
+        request: `Move the ${layer.name} through ${say(a)}, ${say(b)} and ${say(c)}${chance(0.5) ? ' smoothly' : ''}${inTime}`,
+        actions: [{ ...base, from: a[1] as 'left', via: [b[1] as 'left'], to: c[1] as 'left' }],
+        reply: `The ${layer.name} moves through three points.`,
+      };
+    }
+    default:
+      return {
+        request: `Move the ${layer.name} to the top left, then the top right, then the bottom right corner${inTime}`,
+        actions: [{ ...base, via: ['top-left', 'top-right'], to: 'bottom-right', smooth: false }],
+        reply: `The ${layer.name} visits the corners.`,
+      };
+  }
+};
+
+/**
+ * Priority rule, part 1: requests worded without an effect's name that a
+ * preset still covers ("swing" = wiggle, "hover" = float…) must use the preset,
+ * not hand-made keyframes.
+ */
+const PRESET_WORDS: [string, string][] = [
+  ['swing back and forth', 'wiggle'],
+  ['rock from side to side', 'wiggle'],
+  ['sway', 'wiggle'],
+  ['hover up and down', 'float'],
+  ['bob gently', 'float'],
+  ['beat like a heart', 'pulse'],
+  ['throb', 'pulse'],
+  ['pop in', 'zoomIn'],
+  ['grow in from nothing', 'zoomIn'],
+  ['shrink away at the end', 'zoomOut'],
+  ['jump up and down', 'bounce'],
+  ['vibrate', 'shake'],
+  ['flash on and off', 'blink'],
+  ['keep turning', 'spin'],
+  ['appear slowly', 'fadeIn'],
+  ['come in from the left', 'slideInLeft'],
+];
+const presetFirst: Gen = (s) => {
+  const l = plainLayers(s);
+  if (!l.length) return null;
+  const layer = pick(l);
+  const [words, effect] = pick(PRESET_WORDS);
+  return {
+    request: `${pick(['Make', 'Have', 'Let'])} the ${layer.name} ${words}`,
+    actions: [{ action: 'animate', target: layer.name, effect: effect as 'spin' }],
+    reply: `The ${layer.name} will ${words}.`,
+  };
+};
+
+/** Priority rule, part 2: only what no preset can do is built with keyframes (exact counts, angles, colours, sizes). */
+const customKeyframes: Gen = (s) => {
+  const l = plainLayers(s);
+  if (!l.length) return null;
+  const layer = pick(l);
+  const t = layer.name;
+  const d = s.doc.duration;
+  const kf = (property: 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'color' | 'drawEnd', frames: { time: number; value: number | string; easing?: 'linear' | 'easeOutBack' | 'hold' | 'easeInOut' }[], repeat?: number | 'loop'): AiAction => ({
+    action: 'keyframes',
+    target: t,
+    property,
+    frames,
+    ...(repeat !== undefined ? { repeat } : {}),
+  });
+  const kind = pick(['blink', 'color', 'spins', 'tilt', 'grow', 'swingAngle', 'drawHalf', 'drawLate']);
+  switch (kind) {
+    case 'blink': {
+      const n = pick([2, 3, 4, 5]);
+      return {
+        request: `Make the ${t} blink exactly ${n} times`,
+        actions: [kf('opacity', [{ time: 0, value: 1, easing: 'hold' }, { time: 0.25, value: 0, easing: 'hold' }, { time: 0.5, value: 1, easing: 'hold' }], n)],
+        reply: `The ${t} blinks ${n} times.`,
+      };
+    }
+    case 'color': {
+      const [a, b] = [pick(COLORS), pick(COLORS)];
+      if (a === b || layer.type === 'image') return null;
+      const over = pick([1, 2, d]);
+      return {
+        request: `Change the ${t} from ${a} to ${b} over ${over} seconds`,
+        actions: [kf('color', [{ time: 0, value: a }, { time: over, value: b }])],
+        reply: `The ${t} turns from ${a} to ${b}.`,
+      };
+    }
+    case 'spins': {
+      const n = pick([1, 2, 3]);
+      const dir = chance(0.3) ? -1 : 1;
+      return {
+        request: `Spin the ${t} ${n === 1 ? 'once' : n === 2 ? 'twice' : 'three times'}${dir < 0 ? ' counterclockwise' : ''} over ${d} seconds`,
+        actions: [kf('rotation', [{ time: 0, value: 0, easing: 'linear' }, { time: d, value: 360 * n * dir }])],
+        reply: `The ${t} spins ${n}×.`,
+      };
+    }
+    case 'tilt': {
+      const deg = pick([15, 30, 45, 90]);
+      const at = pick([0.5, 1, 1.5]);
+      return {
+        request: `Tilt the ${t} ${deg} degrees after ${at} seconds`,
+        actions: [kf('rotation', [{ time: at, value: 0 }, { time: r2(at + 0.5), value: deg }])],
+        reply: `The ${t} tilts ${deg}°.`,
+      };
+    }
+    case 'swingAngle': {
+      const a = pick([30, 45, 60]);
+      return {
+        request: `Make the ${t} swing ${a} degrees each way, once per second`,
+        actions: [kf('rotation', [{ time: 0, value: -a }, { time: 0.5, value: a }, { time: 1, value: -a }], 'loop')],
+        reply: `The ${t} swings ±${a}°.`,
+      };
+    }
+    case 'drawHalf':
+      if (layer.type !== 'shape') return null;
+      return {
+        request: `Draw only half of the ${t} outline`,
+        actions: [kf('drawEnd', [{ time: 0, value: 0 }, { time: 1, value: 0.5 }])],
+        reply: `Half of the ${t} outline draws.`,
+      };
+    case 'drawLate': {
+      if (layer.type !== 'shape') return null;
+      const from = pick([0.5, 1, 1.5]);
+      const len = pick([1, 2]);
+      if (from + len > d) return null;
+      return {
+        request: `Start drawing the ${t} outline at ${from} seconds and take ${len} seconds`,
+        actions: [kf('drawEnd', [{ time: from, value: 0 }, { time: from + len, value: 1 }])],
+        reply: `The ${t} draws from ${from}s.`,
+      };
+    }
+    default: {
+      const to = pick([1.5, 2, 3]);
+      return {
+        request: `Make the ${t} grow to ${to}x and back${chance(0.5) ? ' again and again' : ''}`,
+        actions: [kf('scale', [{ time: 0, value: 1 }, { time: 1, value: to }, { time: 2, value: 1 }], 'loop')],
+        reply: `The ${t} grows and shrinks.`,
+      };
+    }
+  }
+};
+
+/** Line drawing presets on shapes and icons. */
+const DRAW_WORDS: [string, string][] = [
+  ['draw itself', 'drawOn'],
+  ['draw on', 'drawOn'],
+  ['look hand drawn', 'drawOn'],
+  ['sketch itself', 'drawOn'],
+  ['erase itself at the end', 'drawOff'],
+  ['draw off', 'drawOff'],
+  ['draw on and then erase', 'drawOnOff'],
+  ['trace its outline', 'trace'],
+  ['have a line running around it', 'trace'],
+];
+const drawExisting: Gen = (s) => {
+  const l = plainLayers(s).filter((x) => x.type === 'shape');
+  if (!l.length) return null;
+  const layer = pick(l);
+  const [words, effect] = pick(DRAW_WORDS);
+  return {
+    request: `${pick(['Make', 'Let'])} the ${layer.name} ${words}`,
+    actions: [{ action: 'animate', target: layer.name, effect: effect as 'drawOn' }],
+    reply: `The ${layer.name} will ${words}.`,
+  };
+};
+
+const ICON_NAMES = ['rocket', 'heart', 'bell', 'star', 'house', 'camera', 'music', 'cloud', 'sun', 'moon', 'gift', 'car', 'plane', 'phone', 'mail', 'lock', 'check', 'shopping cart', 'coffee', 'trophy', 'leaf', 'fire', 'bolt', 'globe', 'user', 'calendar', 'clock', 'map pin'];
+/** Icons from the icon library, with presets / line drawing / custom motion. */
+const createIcon: Gen = (s) => {
+  const icon = pick(ICON_NAMES);
+  const name = cap(icon);
+  if (s.doc.layers.some((l) => l.name === name)) return null;
+  const color = chance(0.6) ? pick(COLORS) : null;
+  const [posText, pos] = pick(POSITIONS);
+  const [sizeText, size] = chance(0.3) ? pick(SIZES.filter((x) => x[0])) : ['', ''];
+  const create: AiAction = { action: 'create_icon', icon, ...(color ? { color } : {}), ...(size ? { size: size as 'small' } : {}), at: pos as 'center', name };
+  const intro = `${pick(['Add', 'Put', 'Insert', 'add'])} a ${sizeText ? `${sizeText} ` : ''}${color ? `${color} ` : ''}${icon} icon ${posText}`;
+  const extra = pick(['none', 'draw', 'preset', 'drawPreset', 'arc']);
+  if (extra === 'none') return { request: intro, actions: [create], reply: `Added a ${icon} icon.` };
+  if (extra === 'draw') {
+    const [words, effect] = pick(DRAW_WORDS.slice(0, 4));
+    return { request: `${intro} that will ${words}`, actions: [create, { action: 'animate', target: name, effect: effect as 'drawOn' }], reply: `Added a ${icon} icon that will ${words}.` };
+  }
+  if (extra === 'preset') {
+    const e = pick(EFFECTS);
+    return { request: `${intro} and make it ${e[0]}`, actions: [create, { action: 'animate', target: name, effect: e[1] as 'spin' }], reply: `Added a ${icon} icon that will ${e[0]}.` };
+  }
+  if (extra === 'drawPreset') {
+    const e = pick(EFFECTS.filter((x) => !x[0].includes(' ')));
+    return {
+      request: `${intro} that draws itself and then ${e[0]}s`,
+      actions: [create, { action: 'animate', target: name, effect: 'drawOn' }, { action: 'animate', target: name, effect: e[1] as 'spin' }],
+      reply: `Added a ${icon} icon that draws itself.`,
+    };
+  }
+  return {
+    request: `${intro} that jumps in an arc to the right`,
+    actions: [{ ...create, at: 'left' }, { action: 'move', target: name, from: 'left', via: ['top'], to: 'right', start: 0, end: s.doc.duration }],
+    reply: `Added a ${icon} icon that jumps in an arc.`,
+  };
+};
+
+/** Priority rule, part 3: what the editor can't do is declined in the reply (and the rest is still done). */
+const CANT: [string, string][] = [
+  ['add background music', "I can't add sound; the editor only makes silent animations."],
+  ['make it 3D', "I can't make things 3D."],
+  ['add a blur filter', "I can't add blur or other filters."],
+  ['export it as a PDF', "I can't export PDFs; use Export for GIF, MP4 or MOV."],
+  ['make it explode into particles', "I can't do particle effects."],
+  ['add a video clip', "I can't add video clips."],
+  ['upload it to YouTube', "I can't upload anything; everything stays in your browser."],
+  ['add a drop shadow to the shape', "I can't add shadows to shapes."],
+];
+const refusal: Gen = (s) => {
+  const [ask, reply] = pick(CANT);
+  const l = plainLayers(s);
+  if (l.length && chance(0.5)) {
+    const layer = pick(l);
+    const e = pick(EFFECTS);
+    return {
+      request: `Make the ${layer.name} ${e[0]} and ${ask}`,
+      actions: [{ action: 'animate', target: layer.name, effect: e[1] as 'spin' }],
+      reply: `The ${layer.name} will ${e[0]}. ${reply}`,
+    };
+  }
+  return { request: cap(ask), actions: [], reply };
+};
+
+/** Create something and give it a custom motion in one request. */
+const createWithMotion: Gen = (s) => {
+  const [word, shape] = pick(SHAPES.filter((x) => x[1] !== 'line'));
+  const color = pick(COLORS);
+  const name = cap(word);
+  if (s.doc.layers.some((l) => l.name === name)) return null;
+  const create: AiAction = { action: 'create_shape', shape: shape as 'rect', color, size: 'small', at: 'left', name };
+  if (chance(0.5))
+    return {
+      request: `Add a small ${color} ${word} that ${pick(['jumps in an arc', 'flies in a curve'])} from left to right`,
+      actions: [create, { action: 'move', target: name, from: 'left', via: ['top'], to: 'right', start: 0, end: s.doc.duration }],
+      reply: `Added a ${color} ${word} that arcs across.`,
+    };
+  return {
+    request: `Add a small ${color} ${word} on the left that swings back and forth`,
+    actions: [create, { action: 'animate', target: name, effect: 'wiggle' }],
+    reply: `Added a swinging ${color} ${word}.`,
+  };
+};
+
 const updateExisting: Gen = (s) => {
   const l = s.doc.layers.filter((x) => !x.groupId);
   if (!l.length) return null;
@@ -324,6 +630,13 @@ const GENERATORS: [Gen, number][] = [
   [moveExisting, 2],
   [svgParts, 3],
   [pulseKeyframes, 2],
+  [customPath, 3],
+  [presetFirst, 3],
+  [customKeyframes, 3],
+  [createWithMotion, 2],
+  [drawExisting, 2],
+  [createIcon, 3],
+  [refusal, 2],
   [updateExisting, 2],
   [deleteExisting, 1],
   [canvas, 1],
@@ -345,13 +658,17 @@ export interface ChatExample {
 export function makeExample(): ChatExample | null {
   const scene = randomScene();
   const sample = pickGen()(scene);
-  if (!sample || !sample.actions.length) return null;
+  if (!sample) return null;
+  // Only a refusal ("I can't add sound") may come without actions.
+  if (!sample.actions.length && !/can't/.test(sample.reply)) return null;
   const answer = JSON.stringify({ reply: sample.reply || pick(REPLIES), actions: sample.actions });
   // Round-trip through the app: must parse without warnings and apply without errors.
   const parsed = parsePlan(answer);
   if (parsed.warnings.length || parsed.plan.actions.length !== sample.actions.length) return null;
-  const result = executePlan(scene.doc, parsed.plan.actions, scene.selected);
-  if (result.errors.length || !result.log.length) return null;
+  // Icons come from the icon library in the app; any outline drawing stands in for them here.
+  const icons = Object.fromEntries(sample.actions.flatMap((a) => (a.action === 'create_icon' ? [[iconKey(a.icon), STUB_ICON]] : [])));
+  const result = executePlan(scene.doc, parsed.plan.actions, scene.selected, { icons });
+  if (result.errors.length || (sample.actions.length && !result.log.length)) return null;
   const context = contextToText(buildContext(scene.doc, scene.selected));
   return {
     messages: [

@@ -33,9 +33,10 @@ Source of truth: `src/types/document.ts`. Defaults: `src/engine/factory.ts`. Loa
 | `motionSmoothing` | 0..1. Used when both `x` and `y` are keyframed: 0 means the raw path (each axis straight between keys), 1 means a Catmull-Rom curve through the key positions. Values in between blend the two |
 
 ### ShapeLayer (`type: 'shape'`)
-`shape` (`rect`, `roundRect`, `circle`, `triangle`, `star`, `polygon`, `heart`, `arrow`, `line`, `path`) · `fill`, `fillEnabled` · gradient fields (below) · `stroke`, `strokeWidth`, `strokeEnabled` · `cornerRadius` · `points`, `innerRatio` · `pathData`, `fillRule`.
+`shape` (`rect`, `roundRect`, `circle`, `triangle`, `star`, `polygon`, `heart`, `arrow`, `line`, `path`) · `fill`, `fillEnabled` · gradient fields (below) · `stroke`, `strokeWidth`, `strokeEnabled` · `cornerRadius` · `points`, `innerRatio` · `pathData`, `fillRule` · `drawStart`, `drawEnd`, `drawFill`.
 
 - `pathData` holds absolute SVG path data (only `M L C Z` after import). It is **scaled to fill the box** (minus half the stroke width), so its own coordinate space doesn't matter. It's kept when you switch to another shape, so you can switch back. If `shape: 'path'` loads with empty `pathData`, it becomes `rect`.
+- `drawStart` / `drawEnd` (0..1, default 0 / 1): line drawing. Only the stretch of the outline between them is stroked, per sub-path (`engine/strokeDraw.ts`). Both are keyframable. `drawFill` fades the fill in with the drawn share of the outline. Pen strokes are `path` shapes with only an outline.
 
 ### TextLayer (`type: 'text'`)
 `text` (multi-line with `\n`), `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`, `color`, gradient fields, `align`, `lineHeight`, `letterSpacing`, outline (`strokeEnabled`, `strokeColor`, `strokeWidth`), shadow (`shadowEnabled`, `shadowColor`, `shadowBlur`, `shadowOffsetX/Y`). The box size is **always measured automatically** (`refitText`). The W/H fields are not editable.
@@ -49,7 +50,7 @@ Source of truth: `src/types/document.ts`. Defaults: `src/engine/factory.ts`. Loa
 ## Keyframable properties
 
 `KEY_PROPS_BY_TYPE` in `engine/keyframes.ts`:
-- shape: x, y, scale, rotation, opacity, fill, gradientAngle, stroke, strokeWidth
+- shape: x, y, scale, rotation, opacity, fill, gradientAngle, stroke, strokeWidth, drawStart, drawEnd
 - text: x, y, scale, rotation, opacity, color, gradientAngle, strokeColor, strokeWidth
 - image: x, y, scale, rotation, opacity
 

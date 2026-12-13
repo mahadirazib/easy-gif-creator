@@ -118,6 +118,7 @@ async function generate(req: Extract<AiWorkerRequest, { type: 'generate' }>) {
   // and small models tend to ramble (or repeat) afterwards.
   let depth = 0;
   let opened = false;
+  let closed = 0;
   let inString = false;
   let escaped = false;
   const streamer = new TextStreamer(tokenizer, {
@@ -126,6 +127,15 @@ async function generate(req: Extract<AiWorkerRequest, { type: 'generate' }>) {
     callback_function: (chunk: string) => {
       text += chunk;
       post({ type: 'token', id: req.id, text: chunk });
+      // Small models sometimes loop, repeating actions until the token limit (minutes on CPU).
+      // Stop once an action repeats or there are far more actions than any request needs;
+      // the parser closes the truncated JSON and drops the repeats.
+      if (req.stopAtJsonEnd && chunk.includes('}')) {
+        const objs = text.match(/\{"action"[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g) ?? [];
+        // Loops vary a little (a new position each time) but reuse the name of something already created.
+        const made = objs.filter((o) => o.startsWith('{"action":"create')).map((o) => /"name":"([^"]*)"/.exec(o)?.[1] ?? o);
+        if (objs.length > 10 || new Set(objs).size < objs.length || new Set(made).size < made.length) stopper.interrupt();
+      }
       for (const c of chunk) {
         if (inString) {
           if (escaped) escaped = false;
@@ -137,7 +147,11 @@ async function generate(req: Extract<AiWorkerRequest, { type: 'generate' }>) {
           opened = true;
         } else if (c === '}' || c === ']') {
           depth--;
-          if (opened && depth <= 0 && req.stopAtJsonEnd) stopper.interrupt();
+          if (opened && depth <= 0) {
+            closed++;
+            // A reply-only object ({"reply":"…"}) is often followed by the actions as separate objects: keep going for those.
+            if (req.stopAtJsonEnd && (text.includes('"actions"') || closed >= 8)) stopper.interrupt();
+          }
         }
       }
     },

@@ -57,3 +57,5 @@ ai-training/out/
 __pycache__/
 # Self-hosted model weights (large)
 public/models/
+# Icon library chunks, generated from @iconify-json/* by scripts/build-icons.mjs (npm run icons)
+public/icons/

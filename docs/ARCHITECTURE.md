@@ -31,6 +31,7 @@
 | `src/engine` | Pure logic: geometry, rendering, animation, keyframes, groups, SVG path maths | `types`. Canvas only through the ctx it receives (plus a lazily created hit-test / measure canvas) |
 | `src/lib` | Browser IO and encoders: files, project JSON, SVG import, GIF builder, video export, ISO-BMFF muxer | `types`, `engine` |
 | `src/workers` | Web Worker entry points: GIF encoding, and the AI model (`ai.worker.ts`, the only importer of Transformers.js) | `lib`, `ai/protocol` |
+| `scripts/build-icons.mjs` | Writes the free icon sets (`@iconify-json/*` dev dependencies) into `public/icons/` as name lists + chunks; runs before `dev` / `build` | node only |
 | `src/ai` | AI assistant: action schema (zod), prompt, canvas context, JSON repair, executor, keyword fallback, worker lifecycle (`aiStore`) | `types`, `engine`, `lib`, `store` (only `aiStore` touches the store) |
 | `src/store` | Zustand store + async actions | `types`, `engine`, `lib` |
 | `src/hooks` | Global keyboard shortcuts, playback clock | `store`, `engine` |
@@ -69,6 +70,12 @@ See [EXPORT.md](EXPORT.md).
 
 ### Import: `store/actions.ts`, `lib/svgImport.ts`
 Image files become image layers. SVG files go through `svgToLayers` first and become path / text layers grouped under the file name. The fallback is a plain image. Project JSON goes through `parseProject` → `normalizeDocument`.
+
+### Icon library: `lib/icons.ts`, `components/dialogs/IconLibraryDialog.tsx`
+Icons are static files, never bundled. `public/icons/sets.json` lists the sets; `<set>/names.json` holds the sorted names (+ aliases); `<set>/<n>.json` holds the drawings in chunks of 100 in name order (icon *i* is in chunk ⌊i/100⌋). The modal fetches the set list and name lists when it opens, searches them in memory (`searchIcons`, pure), and each result tile fetches its chunk only when it scrolls into view. A picked icon is turned into shape layers by the SVG importer (`addIcon` in `store/actions.ts`), so it's fully editable. `public/.htaccess` sets caching / compression for Apache hosting.
+
+### Line drawing and the pen: `engine/strokeDraw.ts`, `engine/freehand.ts`
+`renderer.drawShape` strokes only `drawStart…drawEnd` of each sub-path when an outline is trimmed: the outline is flattened once to measured polylines (cached by geometry) and each sub-path is cut at the same share, so every part of an icon draws together. Untrimmed outlines still use the exact path. `drawPresetPatch` builds the Draw on / off / on & off / trace keyframes. The pen tool collects pointer samples in `Stage`, then `freehandLayer` thins them (RDP) and fits a Catmull-Rom curve into a `path` shape.
 
 ### AI assistant: `src/ai/*`, `workers/ai.worker.ts`, `components/AiPanel.tsx`
 Off by default. **While off, nothing AI-related loads**: there's no worker, no model and no Transformers.js, and zod plus the pipeline live in a lazy `pipeline` chunk. Turning it on spawns `ai.worker.ts`. That worker loads the model (WebGPU, falling back to WASM) and reports download progress. Turning it off calls `worker.terminate()`, which frees the whole heap.

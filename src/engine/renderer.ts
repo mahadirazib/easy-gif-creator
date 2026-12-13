@@ -5,6 +5,7 @@ import { getImage } from './imageCache';
 import { fadeFactor, resolveLayer } from './keyframes';
 import { fillStyleFor } from './gradient';
 import { traceShape } from './shapes';
+import { fillReveal, flattenShape, isTrimmed, traceTrimmed } from './strokeDraw';
 import { fontString, textLines, textPadding } from './text';
 
 export type ImageResolver = (src: string | null | undefined) => CanvasImageSource | null;
@@ -198,11 +199,20 @@ function drawShape(ctx: Ctx, layer: ShapeLayer): void {
   const inset = stroke && !isLine ? layer.strokeWidth / 2 : 0;
   ctx.beginPath();
   traceShape(ctx as CanvasRenderingContext2D, layer, layer.width, layer.height, inset);
-  if (layer.fillEnabled && !isLine) {
+  const reveal = fillReveal(layer);
+  if (layer.fillEnabled && !isLine && reveal > 0) {
     ctx.fillStyle = fillStyleFor(ctx, layer, layer.fill, layer.width, layer.height);
+    const alpha = ctx.globalAlpha;
+    ctx.globalAlpha = alpha * reveal;
     ctx.fill(layer.shape === 'path' ? layer.fillRule : 'nonzero');
+    ctx.globalAlpha = alpha;
   }
-  if (stroke && layer.strokeWidth > 0) {
+  if (stroke && layer.strokeWidth > 0 && isTrimmed(layer)) {
+    // Line drawing: stroke only the visible stretch of every sub-path.
+    ctx.beginPath();
+    traceTrimmed(ctx, flattenShape(layer, layer.width, layer.height, inset), layer.drawStart, layer.drawEnd);
+  }
+  if (stroke && layer.strokeWidth > 0 && layer.drawEnd > layer.drawStart) {
     ctx.lineWidth = layer.strokeWidth;
     ctx.strokeStyle = layer.stroke;
     ctx.lineJoin = 'round';

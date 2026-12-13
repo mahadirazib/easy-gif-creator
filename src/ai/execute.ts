@@ -12,7 +12,11 @@ import { newKeyframeId, round4 } from '../engine/keyframes';
 import { geometryTags } from './context';
 import { layerAABB, unionRects, type Rect } from '../engine/geometry';
 import { parseColor } from '../lib/svgColor';
-import type { AiAction, PositionWord } from './schema';
+import type { AiAction, DrawEffect, PositionWord } from './schema';
+import { DRAW_EFFECTS } from './schema';
+import { svgToLayers } from '../lib/svgImport';
+import { groupLayers } from '../engine/groups';
+import { drawPresetPatch } from '../engine/strokeDraw';
 
 export interface ExecResult {
   doc: GifDocument;
@@ -141,7 +145,28 @@ function colorProp(l: Layer): KeyProp | null {
   return l.type === 'shape' ? 'fill' : l.type === 'text' ? 'color' : null;
 }
 
-export function executePlan(input: GifDocument, actions: AiAction[], selectedIds: readonly string[] = []): ExecResult {
+/** Lookup key for an icon request: "Shopping Cart icon" → "shopping-cart". */
+export function iconKey(query: string): string {
+  return query
+    .trim()
+    .toLowerCase()
+    .replace(/\bicons?\b/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export interface ExecOptions {
+  /**
+   * SVG markup (drawn in currentColor) for each create_icon, keyed by iconKey().
+   * The pipeline looks icons up in the icon library before executing, so the
+   * executor itself stays synchronous and pure.
+   */
+  icons?: Record<string, string>;
+}
+
+const isDraw = (e: string): e is DrawEffect => (DRAW_EFFECTS as readonly string[]).includes(e);
+
+export function executePlan(input: GifDocument, actions: AiAction[], selectedIds: readonly string[] = [], opts: ExecOptions = {}): ExecResult {
   let doc = input;
   const touched = new Set<string>();
   const created: string[] = [];
@@ -194,9 +219,46 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
         log.push(`Added ${layer.name}`);
         break;
       }
+      case 'create_icon': {
+        const svg = opts.icons?.[iconKey(a.icon)];
+        if (!svg) {
+          errors.push(`No icon found for "${a.icon}".`);
+          break;
+        }
+        const share = typeof a.size === 'number' ? Math.min(1, a.size / Math.min(doc.width, doc.height)) : SIZES[a.size ?? 'medium'];
+        const colored = svg.replace(/color="[^"]*"/, `color="${hex(a.color) ?? '#111827'}"`);
+        let parts: Layer[];
+        try {
+          parts = svgToLayers(colored, doc, share).layers;
+        } catch {
+          parts = [];
+        }
+        if (!parts.length) {
+          errors.push(`The "${a.icon}" icon couldn't be added.`);
+          break;
+        }
+        const name = a.name ?? a.icon.replace(/\b\w/g, (c) => c.toUpperCase());
+        const box = unionRects(parts.map((l) => layerAABB(l)))!;
+        const c = resolvePosition(a.at ?? 'center', doc, box.width, box.height);
+        const dx = Math.round(c.x - (box.x + box.width / 2));
+        const dy = Math.round(c.y - (box.y + box.height / 2));
+        parts = parts.map((l) => ({ ...l, x: l.x + dx, y: l.y + dy }));
+        if (parts.length === 1) parts[0] = { ...parts[0], name };
+        doc = { ...doc, layers: [...doc.layers, ...parts] };
+        // Several parts become a group named after the icon, so later actions can target it by name.
+        if (parts.length > 1) doc = groupLayers(doc, parts.map((l) => l.id), name).doc;
+        for (const l of parts) {
+          created.push(l.id);
+          touched.add(l.id);
+        }
+        log.push(`Added the ${a.icon} icon`);
+        break;
+      }
       case 'create_text': {
         const color = hex(a.color);
-        let layer = createTextLayer(doc, a.text, { ...(color ? { color } : {}), ...(a.size ? { fontSize: Math.max(6, Math.min(400, Math.round(a.size))) } : {}) });
+        // Font size in px, or a word: small / medium / large = 6% / 10% / 16% of the shorter canvas side.
+        const fontSize = typeof a.size === 'number' ? a.size : a.size ? Math.min(doc.width, doc.height) * { small: 0.06, medium: 0.1, large: 0.16 }[a.size] : undefined;
+        let layer = createTextLayer(doc, a.text, { ...(color ? { color } : {}), ...(fontSize ? { fontSize: Math.max(6, Math.min(400, Math.round(fontSize))) } : {}) });
         if (a.name) layer = { ...layer, name: a.name };
         else layer = { ...layer, name: a.text.slice(0, 24) };
         layer = setCenter(layer, resolvePosition(a.at ?? 'center', doc, layer.width, layer.height));
@@ -235,6 +297,18 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
       }
       case 'animate': {
         const ls = targets(a);
+        if (isDraw(a.effect)) {
+          // Line drawing works on shape outlines; it doesn't replace the layer's preset.
+          const shapes = ls.filter((l) => l.type === 'shape');
+          if (ls.length && !shapes.length) errors.push(`Only shapes and icons can be drawn on, not ${names(ls)}.`);
+          shapes.forEach((l, i) => {
+            const life = l.endTime - l.startTime;
+            const duration = a.speed && a.speed > 0 ? 1 / a.speed : Math.min(1.5, life * 0.6);
+            replace({ ...l, ...drawPresetPatch(l, a.effect as DrawEffect, { duration, delay: shapes.length > 1 ? i * 0.1 : 0 }) } as Layer);
+          });
+          if (shapes.length) log.push(`Applied ${a.effect} to ${names(shapes)}`);
+          break;
+        }
         for (const l of ls) {
           const life = l.endTime - l.startTime;
           if (a.effect === 'fadeIn' || a.effect === 'fadeOut') {
@@ -265,29 +339,35 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
           const bw = multi ? box.width : l.width;
           const bh = multi ? box.height : l.height;
           const here = multi ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : { x: l.x + l.width / 2, y: l.y + l.height / 2 };
-          const from = a.from ? resolvePosition(a.from, doc, bw, bh) : here;
-          const to = resolvePosition(a.to, doc, bw, bh);
           const offset = multi ? { x: l.x + l.width / 2 - here.x, y: l.y + l.height / 2 - here.y } : { x: 0, y: 0 };
-          const easing = a.easing ?? 'easeInOut';
+          const pts = [a.from ? resolvePosition(a.from, doc, bw, bh) : here, ...(a.via ?? []).map((p) => resolvePosition(p, doc, bw, bh)), resolvePosition(a.to, doc, bw, bh)].map((p) => ({
+            x: Math.round(p.x + offset.x - l.width / 2),
+            y: Math.round(p.y + offset.y - l.height / 2),
+          }));
+          const curved = pts.length > 2;
+          // One ease over the whole trip; in-between points are passed at constant speed (time ∝ distance).
+          const easing = a.easing ?? (curved ? 'linear' : 'easeInOut');
           const ls0 = start - l.startTime;
           const ls1 = end - l.startTime;
-          const key = (p: { x: number; y: number }) => ({ x: Math.round(p.x + offset.x - l.width / 2), y: Math.round(p.y + offset.y - l.height / 2) });
-          const p0 = key(from);
-          const p1 = key(to);
+          const lens = pts.slice(1).map((p, i) => Math.hypot(p.x - pts[i].x, p.y - pts[i].y));
+          const total = lens.reduce((s, v) => s + v, 0);
+          let acc = 0;
+          const times = pts.map((_, i) => {
+            if (i > 0) acc += lens[i - 1];
+            return ls0 + (total > 0 ? acc / total : i / (pts.length - 1)) * (ls1 - ls0);
+          });
+          // A new trip replaces old keys inside its time range.
+          const clear = (track: Keyframe[] | undefined) => track?.filter((k) => k.time < ls0 - 1e-3 || k.time > ls1 + 1e-3);
+          const smooth = a.smooth ?? curved;
           replace({
             ...l,
-            x: p0.x,
-            y: p0.y,
+            x: pts[0].x,
+            y: pts[0].y,
+            motionSmoothing: smooth ? (curved ? 1 : l.motionSmoothing) : 0,
             keyframes: {
               ...l.keyframes,
-              x: upsertTrack(l.keyframes.x, [
-                { time: ls0, value: p0.x, easing },
-                { time: ls1, value: p1.x, easing },
-              ]),
-              y: upsertTrack(l.keyframes.y, [
-                { time: ls0, value: p0.y, easing },
-                { time: ls1, value: p1.y, easing },
-              ]),
+              x: upsertTrack(clear(l.keyframes.x), pts.map((p, i) => ({ time: times[i], value: p.x, easing }))),
+              y: upsertTrack(clear(l.keyframes.y), pts.map((p, i) => ({ time: times[i], value: p.y, easing }))),
             },
           });
         }
@@ -300,6 +380,10 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
           const prop: KeyProp | null = a.property === 'color' ? colorProp(l) : a.property;
           if (!prop) {
             errors.push(`"${l.name}" has no colour to animate.`);
+            continue;
+          }
+          if ((prop === 'drawStart' || prop === 'drawEnd') && l.type !== 'shape') {
+            errors.push(`Only shapes and icons have an outline to draw, not "${l.name}".`);
             continue;
           }
           const frames: { time: number; value: number | string; easing?: Keyframe['easing'] }[] = [];
@@ -316,7 +400,7 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
               if (!Number.isFinite(value)) continue;
               if (prop === 'x') value = Math.round(value - l.width / 2);
               else if (prop === 'y') value = Math.round(value - l.height / 2);
-              else if (prop === 'opacity') value = Math.min(1, Math.max(0, value > 1 ? value / 100 : value));
+              else if (prop === 'opacity' || prop === 'drawStart' || prop === 'drawEnd') value = Math.min(1, Math.max(0, value > 1 ? value / 100 : value));
               else if (prop === 'scale') value = Math.min(20, Math.max(0.01, value > 20 ? value / 100 : value));
             }
             frames.push({ time, value, easing: f.easing });
@@ -325,7 +409,23 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
             errors.push(`No usable ${a.property} keyframes for "${l.name}".`);
             continue;
           }
-          replace({ ...l, keyframes: { ...l.keyframes, [prop]: upsertTrack(l.keyframes[prop], frames) } });
+          // repeat: tile the pattern back to back until the count (or the layer's end for "loop").
+          const span = frames.length > 1 ? frames[frames.length - 1].time - frames[0].time : 0;
+          if (a.repeat !== undefined && span > 0.01) {
+            const limit = l.endTime - l.startTime + 1e-3;
+            const count = a.repeat === 'loop' ? Infinity : Math.min(50, Math.round(a.repeat));
+            const cycle = frames.slice(1);
+            for (let k = 1; k < count; k++) {
+              const shifted = cycle.map((f) => ({ ...f, time: f.time + k * span }));
+              if (shifted[shifted.length - 1].time > limit) break;
+              frames.push(...shifted);
+            }
+          }
+          const outline =
+            (prop === 'drawStart' || prop === 'drawEnd') && l.type === 'shape' && !l.strokeEnabled && l.shape !== 'line'
+              ? { strokeEnabled: true, stroke: l.fill, strokeWidth: Math.max(1, Math.round(Math.min(l.width, l.height) / 40)), drawFill: true }
+              : {};
+          replace({ ...l, ...outline, keyframes: { ...l.keyframes, [prop]: upsertTrack(l.keyframes[prop], frames) } } as Layer);
         }
         if (ls.length) log.push(`Keyframed ${a.property} on ${names(ls)}`);
         break;

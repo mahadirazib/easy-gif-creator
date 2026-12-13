@@ -6,6 +6,7 @@ import { LOOP_LABELS, PRESETS, PRESET_ORDER, fitSpeedToLifetime, presetCategory,
 import { SHAPE_LABELS, SHAPE_ORDER } from '../engine/shapes';
 import { FONT_FAMILIES, FPS_OPTIONS, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, fontLabel } from '../engine/factory';
 import { KeyframeSection, KeyToggle } from './KeyframeControls';
+import { LineDrawingSection } from './LineDrawing';
 import { GradientEditor } from './GradientEditor';
 import { resolveLayer } from '../engine/keyframes';
 import { selectionGroup } from '../engine/groups';
@@ -132,6 +133,7 @@ function MultiProperties() {
           Drag the handles of the dashed box to scale them all together. Hold <kbd className="text-gray-200">Alt</kbd> to scale from the centre, <kbd className="text-gray-200">Shift</kbd> to keep proportions.
         </p>
       </Section>}
+      {(sections.properties || sections.animation) && <LineDrawingSection shapes={selected.filter((l): l is ShapeLayer => l.type === 'shape')} />}
       {sections.animation && (
         <Section title="Animation (all selected)">
           <PresetGrid value={selected.every((l) => l.animation.preset === selected[0]?.animation.preset) ? selected[0]?.animation.preset : undefined} onChange={applyPreset} />
@@ -192,6 +194,7 @@ function LayerProperties({ raw }: { raw: Layer }) {
           </Section>
               <MotionPathProperties raw={raw} />
       {layer.type === 'shape' && <ShapeProperties layer={layer} />}
+          {layer.type === 'shape' && <LineDrawingSection shapes={[layer]} single={layer} />}
           {layer.type === 'text' && <TextProperties layer={layer} />}
           {layer.type === 'image' && <ImageProperties layer={layer} />}
         </>

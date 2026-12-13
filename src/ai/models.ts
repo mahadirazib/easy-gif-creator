@@ -35,7 +35,7 @@ export const AI_MODELS: AiModelInfo[] = [
     label: 'Qwen2.5 0.5B (better, larger)',
     size: { webgpu: '≈480 MB', wasm: '≈510 MB' },
     dtype: { webgpu: 'q4f16', wasm: 'q8' },
-    fewShots: 3,
+    fewShots: 4,
     note: 'Understands longer requests better. Above the 350 MB budget.',
   },
 ];

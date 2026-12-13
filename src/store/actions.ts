@@ -7,6 +7,7 @@ import { parseProject, ProjectError, serializeProject } from '../lib/project';
 import type { Point } from '../engine/geometry';
 import type { ShapeKind } from '../types/document';
 import { isSvgFile, svgToLayers, SvgImportError } from '../lib/svgImport';
+import { loadIconSvg, type IconRef } from '../lib/icons';
 import { MAX_IMAGE_BYTES } from '../lib/files';
 
 const store = () => useEditor.getState();
@@ -49,15 +50,41 @@ export async function addImageFiles(files: File[], at?: Point): Promise<void> {
 export async function addSvgAsShapes(file: File, at?: Point, offsetIndex = 0): Promise<boolean> {
   if (file.size > MAX_IMAGE_BYTES) return false;
   const name = file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'SVG';
+  return addSvgSource(await readFileAsText(file), name, at, offsetIndex);
+}
+
+/**
+ * Adds an icon from the icon library as editable shapes (grouped when it has
+ * several parts), about a third of the canvas, in `color`.
+ */
+export async function addIcon(ref: IconRef, color: string, at?: Point): Promise<boolean> {
+  try {
+    const svg = await loadIconSvg(ref, color);
+    return addSvgSource(svg, ref.name.replace(/-/g, ' ').slice(0, 40), at, 0, 0.35, true);
+  } catch (err) {
+    store().toast(errorMessage(err), 'error');
+    return false;
+  }
+}
+
+function addSvgSource(source: string, name: string, at?: Point, offsetIndex = 0, fitShare = 0.8, isIcon = false): boolean {
   let result;
   try {
-    result = svgToLayers(await readFileAsText(file), store().doc);
+    result = svgToLayers(source, store().doc, fitShare);
   } catch (err) {
+    if (isIcon) {
+      store().toast(`Couldn't add the icon “${name}”.`, 'error');
+      return true;
+    }
     if (err instanceof SvgImportError) store().toast(`${err.message} Added “${name}” as an image instead.`, 'info');
     return false;
   }
   const { layers, skipped } = result;
   if (layers.length === 0) {
+    if (isIcon) {
+      store().toast(`The icon “${name}” has no shapes that can be edited.`, 'error');
+      return true;
+    }
     store().toast(`“${name}” has no shapes that can be edited — added it as an image instead.`, 'info');
     return false;
   }
@@ -77,6 +104,10 @@ export async function addSvgAsShapes(file: File, at?: Point, offsetIndex = 0): P
   if (layers.length === 1) layers[0].name = name;
   store().addLayers(layers, name);
   const what = layers.length === 1 ? 'an editable shape' : `${layers.length} editable layers (grouped)`;
+  if (isIcon) {
+    store().toast(`Added the “${name}” icon as ${what}.`, 'success');
+    return true;
+  }
   store().toast(`Imported “${name}” as ${what}.${skipped.length ? ` Skipped: ${skipped.join(', ')}.` : ''}`, 'success');
   return true;
 }

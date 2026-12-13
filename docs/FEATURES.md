@@ -21,6 +21,26 @@
   - The **Motion path** section in Properties: Raw path / Smooth curve, a Smoothness slider, Simplify with a tolerance, and "Animate Y too" when only one axis is keyed.
   - The dashed path drawn on the Stage for the single selected layer, with draggable key dots. Dragging a dot moves the playhead to that key, writes X and Y there (`setPathPoint`), and counts as one undo step.
 
+## Line drawing: `engine/strokeDraw.ts`
+- Shapes have `drawStart` / `drawEnd` (0..1): only that stretch of the outline is stroked. Both are keyframable ("Draw start" / "Draw end" in the timeline).
+- The outline is flattened to polylines once (curves, ellipses and `arcTo` corners sampled to ~3 px) and cached by geometry. Each sub-path is trimmed to the same share, so all parts of an icon draw at once. Canvas dashes can't do this: they restart on every sub-path.
+- *Properties → Line drawing* has one-click presets that write the keyframes: **Draw on**, **Draw off** (ends at the layer's end), **Draw on & off**, **Trace** (a quarter-length segment laps the outline), and **Clear**.
+  - With several shapes (or an icon group) selected, the preset applies to all of them, each starting **Stagger** seconds after the previous one.
+  - A shape without an outline gets one in its fill colour, and **Reveal the fill** fades the fill in with the drawn share.
+- Line drawing doesn't use the layer's preset slot, so a shape can draw itself and wiggle.
+
+## Pen tool: `engine/freehand.ts`
+- **P** or the pencil button. Drag on the canvas to draw; each stroke becomes its own `path` shape with only an outline (one undo step). The pen stays active until Esc or **Done**.
+- The options bar sets colour, width and **Smoothing**: samples closer than 0.75 px are dropped, RDP thins the rest (0.3 px to 4 px tolerance), and a Catmull-Rom spline (as cubic Béziers) joins them. 0% keeps straight segments.
+- The layer box is the curve's exact bounds plus half the stroke on each side, so the drawing doesn't shift when it becomes a layer.
+
+## Icon library: `lib/icons.ts`, `scripts/build-icons.mjs`
+- **K** or the smiley button opens the modal. Search across ~76,000 free icons in 14 sets (Lucide, Tabler, Phosphor, Material Design Icons, Material Symbols, Fluent, Heroicons, Bootstrap, Remix, Carbon, Font Awesome 6 Solid / Regular / Brands, Simple Icons), filter by set, pick a colour, click to add.
+- Ranking: exact name, then names starting with the query, then names containing every word as a whole part ("arrow left" finds `arrow-big-left`), then partial matches. Aliases count as their icon. Earlier sets win ties.
+- Nothing is in the JS bundle. See *Icon library* in ARCHITECTURE.md for the file layout. The icons become editable shape layers (grouped when there are several parts) at about a third of the canvas.
+- Font Awesome is CC BY 4.0: the modal footer says to credit it. The other sets are MIT, ISC, Apache 2.0 or CC0.
+- Hosting: `public/.htaccess` (copied to `dist/`) enables compression and caching for Apache, and sends the cross-origin isolation headers the AI uses.
+
 ## AI assistant: `src/ai/`
 - **Enable AI** sits in the header. The chat sidebar appears to the left of the layers sidebar.
 - The default model is SmolLM2-360M-Instruct. It uses q4f16 on WebGPU (about 270 MB) or q8 on WASM (about 365 MB), and the browser caches the files.
@@ -37,6 +57,18 @@
   - Generation stops as soon as the JSON object closes.
   - The worker can cache the static prompt prefix (system prompt plus few-shot examples), but only for weight-only formats (q4, fp16). q8's dynamic activation quantisation gives different answers when the prompt is split.
 - A layer has only one preset. A second looping effect, such as "spin and pulse", becomes keyframes instead.
+- **Animation priority** (in the system prompt and the LoRA data): 1) a matching effect (preset, fade or line drawing); 2) only if none fits, `move` with `via` points or `keyframes` (with `repeat`); 3) if the editor can't do it (sound, 3D, filters…), say so in `reply` and leave it out. A reply with no actions is shown as the model's explanation.
+- **Icons**: `create_icon` names an icon ("rocket"). Before executing, the pipeline searches the icon library (`resolveIcons`) and hands the SVG to the pure executor, which imports it as shapes and groups them under the icon's name.
+- **Line drawing** effects `drawOn`, `drawOff`, `drawOnOff`, `trace` animate shape outlines (icon parts are staggered by 0.1 s). Keyframes can use `drawStart` / `drawEnd`; a filled shape gets an outline first.
+- **Request clean-up** (`src/ai/text.ts`):
+  - Misspelt effect words are fixed before the model or the rules see them ("wigle" becomes "wiggle"). A word is only fixed when it is one typo away from an effect word and isn't a real word on the `REAL_WORDS` stoplist.
+  - Quoted text ("…", “…” or '…') is masked while the request is parsed, so its words never count as effects, colours or clause breaks.
+- **Text**:
+  - Quoted text in an add request becomes a `create_text`, named after the text. `size` takes a word (`small`, `medium`, `large` = 6, 10 or 16% of the shorter canvas side) or px.
+- **Create cross-check** (`alignCreates` in `rules.ts`). Small models copy their few-shot examples: an extra circle, "bottom" instead of "center", or a shape instead of quoted text. So what the model creates is checked against what the keyword rules read from the request:
+  - If the counts or kinds of created layers differ, the rules plan is used. The exception is a request with a number word such as "three stars".
+  - Otherwise the rules' text, shape, colour and position win. The model's name is kept, so its later actions still find the layer.
+  - When the model created a layer but forgot the effect the user asked for, an `animate` action is added for it.
 
 ## Fades
 `fadeFactor(layer, t)` multiplies opacity linearly over `fadeIn` after the start and `fadeOut` before the end. It stacks with presets and keyframes.

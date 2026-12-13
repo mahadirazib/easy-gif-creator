@@ -12,6 +12,7 @@ import { NewDocumentDialog } from './components/dialogs/NewDocumentDialog';
 import { ExportDialog } from './components/dialogs/ExportDialog';
 import { BackgroundDialog } from './components/dialogs/BackgroundDialog';
 import { ShortcutsDialog } from './components/dialogs/ShortcutsDialog';
+import { IconLibraryDialog } from './components/dialogs/IconLibraryDialog';
 import { useEditor } from './store/editorStore';
 import { usePlayback } from './hooks/usePlayback';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
@@ -67,6 +68,7 @@ export default function App() {
       {dialog === 'export' && <ExportDialog />}
       {dialog === 'background' && <BackgroundDialog />}
       {dialog === 'shortcuts' && <ShortcutsDialog />}
+      {dialog === 'icons' && <IconLibraryDialog />}
     </div>
   );
 }

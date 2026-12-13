@@ -24,7 +24,7 @@ npx playwright install chromium   # once
 CI=1 npx playwright test          # E2E against a production build (port 4173)
 ```
 
-## The eleven things to know before changing code
+## The twelve things to know before changing code
 
 1. **One renderer for everything.** `renderFrame(ctx, doc, t)` in `src/engine/renderer.ts` draws the editor preview *and* every exported frame (GIF, MP4, MOV). Never special-case export rendering. If something looks wrong in an export, it's wrong in the preview too.
 2. **The document is plain, serialisable data** (`src/types/document.ts`). It is saved as JSON as-is. Every new field needs a default in `engine/factory.ts` *and* normalisation in `lib/project.ts` (old files don't have it).
@@ -38,6 +38,8 @@ CI=1 npx playwright test          # E2E against a production build (port 4173)
 10. **Tests are the contract.** E2E specs use `data-testid` attributes, so keep existing ids when you refactor UI. They fail on *any* console error, and in dev mode on React warnings too.
 11. **AI must cost nothing while off.** Never import `@huggingface/transformers` outside `workers/ai.worker.ts`, and never import `src/ai/pipeline.ts` (or zod) statically from UI code: `aiStore` loads it with `import()`. The AI applies changes through the pure `executePlan` and then `commitDoc`, which is one undo step. The JSON contract lives in `src/ai/schema.ts`. If you change it, update the few-shot examples in `prompt.ts`; the `ai-training/` generator picks the change up automatically.
 
+12. **Icons are files, not code.** `scripts/build-icons.mjs` writes `public/icons/` (gitignored, rebuilt before `dev` / `build`); `lib/icons.ts` fetches name lists and chunks at runtime. Never import `@iconify-json/*` from `src/`.
+
 ## Where things live
 
 ```
@@ -45,6 +47,7 @@ src/types/document.ts        The persisted data model
 src/engine/                  Pure logic: renderer, animation presets, keyframes, shapes, SVG path maths,
                              groups, gradients, transforms/resizing, hit-testing, snapping, factory/defaults
 src/lib/                     Browser glue: GIF/video export, MP4/MOV muxer, SVG import, project load/save, files
+scripts/build-icons.mjs      Icon library files (public/icons/) from the @iconify-json/* dev dependencies
 src/workers/gif.worker.ts    Off-thread GIF encoding
 src/workers/ai.worker.ts     On-device LLM (Transformers.js), only alive while "Enable AI" is on
 src/ai/                      AI assistant: schema, prompt, context, JSON repair, executor, fallback, aiStore

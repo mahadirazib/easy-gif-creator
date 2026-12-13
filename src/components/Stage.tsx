@@ -27,6 +27,8 @@ import { groupKeepsRatio, modsFor, resizeRect, resizeScaled, scaleLayerToGroup, 
 import { TextEditorOverlay } from './TextEditorOverlay';
 import { expandToGroups } from '../engine/groups';
 import { hasMotionPath, pathPoints, samplePath } from '../engine/motionPath';
+import { freehandLayer } from '../engine/freehand';
+import { PenOptions } from './PenOptions';
 
 type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate';
 
@@ -56,7 +58,8 @@ type DragState =
   | { kind: 'marquee'; start: Point; additive: boolean; base: string[] }
   /** Dragging a motion-path keyframe dot: `origin` is the layer's x / y at that key. */
   | { kind: 'pathPoint'; start: Point; layerId: string; local: number; origin: Point; started: boolean }
-  | { kind: 'draw'; start: Point };
+  | { kind: 'draw'; start: Point }
+  | { kind: 'pen'; start: Point; points: Point[] };
 
 export function Stage() {
   const doc = useEditor((s) => s.doc);
@@ -80,6 +83,8 @@ export function Stage() {
   const [guides, setGuides] = useState<Guide[]>([]);
   const [marquee, setMarquee] = useState<Rect | null>(null);
   const [drawRect, setDrawRect] = useState<Rect | null>(null);
+  const [penPoints, setPenPoints] = useState<Point[] | null>(null);
+  const pen = useEditor((s) => s.pen);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [dropZone, setDropZone] = useState<'layer' | 'background'>('layer');
@@ -185,6 +190,12 @@ export function Stage() {
       return;
     }
 
+    if (state.tool === 'pen') {
+      dragRef.current = { kind: 'pen', start: p, points: [p] };
+      setPenPoints([p]);
+      return;
+    }
+
     if (state.tool === 'shape') {
       dragRef.current = { kind: 'draw', start: p };
       setDrawRect({ x: p.x, y: p.y, width: 0, height: 0 });
@@ -284,6 +295,11 @@ export function Stage() {
     if (!drag) {
       const hit = useEditor.getState().tool === 'select' ? hitTest(p) : null;
       setHoverId(hit?.id ?? null);
+      return;
+    }
+    if (drag.kind === 'pen') {
+      drag.points.push(p);
+      setPenPoints(drag.points.slice());
       return;
     }
     const state = useEditor.getState();
@@ -416,6 +432,15 @@ export function Stage() {
     setGuides([]);
     setMarquee(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (drag?.kind === 'pen') {
+      setPenPoints(null);
+      const state = useEditor.getState();
+      const n = state.doc.layers.filter((l) => l.name.startsWith('Drawing')).length + 1;
+      const layer = freehandLayer(state.doc, drag.points, state.pen, `Drawing ${n}`);
+      // One stroke = one layer = one undo step; the pen stays active for the next stroke.
+      if (layer) state.addLayer(layer);
+      return;
+    }
     if (drag?.kind === 'draw') {
       const state = useEditor.getState();
       const r = drawRect;
@@ -507,7 +532,7 @@ export function Stage() {
 
   const W = doc.width * zoom;
   const H = doc.height * zoom;
-  const cursor = tool === 'text' ? 'text' : tool === 'shape' ? 'crosshair' : hoverId ? 'move' : 'default';
+  const cursor = tool === 'text' ? 'text' : tool === 'shape' || tool === 'pen' ? 'crosshair' : hoverId ? 'move' : 'default';
 
   return (
     <div
@@ -563,6 +588,18 @@ export function Stage() {
             {marquee && (
               <rect x={marquee.x * zoom} y={marquee.y * zoom} width={marquee.width * zoom} height={marquee.height * zoom} fill="rgba(99,102,241,0.12)" stroke="#6366f1" strokeWidth={1} />
             )}
+            {penPoints && penPoints.length > 1 && (
+              <polyline
+                data-testid="pen-preview"
+                points={penPoints.map((q) => `${q.x * zoom},${q.y * zoom}`).join(' ')}
+                fill="none"
+                stroke={pen.color}
+                strokeOpacity={0.8}
+                strokeWidth={Math.max(1, pen.width * zoom)}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
             {drawRect && (
               <rect x={drawRect.x * zoom} y={drawRect.y * zoom} width={drawRect.width * zoom} height={drawRect.height * zoom} fill="rgba(99,102,241,0.08)" stroke="#6366f1" strokeDasharray="4 3" strokeWidth={1} />
             )}
@@ -576,6 +613,7 @@ export function Stage() {
           Click or drag on the canvas to place a {shapeKind === 'roundRect' ? 'rounded rectangle' : shapeKind} · Shift = square
         </div>
       )}
+      {tool === 'pen' && <PenOptions />}
       {tool === 'text' && (
         <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded bg-black/70 px-3 py-1 text-[12px] text-white">
           Click on the canvas to add text

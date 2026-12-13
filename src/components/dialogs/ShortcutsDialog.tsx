@@ -5,6 +5,8 @@ const SHORTCUTS: [string, string][] = [
   ['V / T / S', 'Select, Text, Shape (draw) tools'],
   ['I', 'Upload image (SVG files become editable shapes)'],
   ['B', 'Background settings'],
+  ['K', 'Icon library (search and add free icons)'],
+  ['P', 'Pen: draw freehand lines (Esc to stop)'],
   ['Space', 'Play / Pause'],
   ['Home / End', 'Go to first / last frame'],
   [', / .', 'Previous / next frame (Shift: 10 frames)'],

@@ -7,8 +7,12 @@ import { buildContext, contextToText, geometryTags, pathFillRatio } from './cont
 import { executePlan, resolvePosition, resolveTarget } from './execute';
 import { extractJson, parsePlan, repairJson } from './parse';
 import { buildMessages, FEW_SHOTS, SYSTEM_PROMPT } from './prompt';
-import { choosePlan, rulePlan } from './rules';
-import { ActionSchema } from './schema';
+import { choosePlan, dropUnaskedKeyframes, rulePlan } from './rules';
+import { applyModelOutput } from './pipeline';
+import { ActionSchema, EffectSchema, normalizeActionShape } from './schema';
+import { iconKey } from './execute';
+import { layerAABB, unionRects } from '../engine/geometry';
+import { fixTypos, maskQuotes } from './text';
 
 /** A circle as a path (4 cubic arcs) inside a w × h box. */
 const circlePath = (w: number, h: number) => {
@@ -196,10 +200,11 @@ describe('rules fallback', () => {
     expect(r.doc.layers.every((l) => l.keyframes.x?.length === 2)).toBe(true);
   });
 
-  it('is only used when the model returns nothing', () => {
+  it('is used when the model returns nothing or skips something the request adds', () => {
     const doc = createDocument();
     const model = [ActionSchema.parse({ action: 'canvas', duration: 2 })];
-    expect(choosePlan(model, 'add a star', doc, []).source).toBe('model');
+    expect(choosePlan(model, 'make the canvas 2 seconds long', doc, []).source).toBe('model');
+    expect(choosePlan(model, 'add a star', doc, []).source).toBe('rules');
     expect(choosePlan([], 'add a red circle at the top', doc, []).source).toBe('rules');
     expect(choosePlan([], 'hello there', doc, []).source).toBe('none');
   });
@@ -220,10 +225,26 @@ describe('model mistakes seen with SmolLM2', () => {
   });
 
   it('swaps an effect the user did not ask for', () => {
-    const plan = [ActionSchema.parse({ action: 'animate', target: 'Ball', effect: 'spin' })];
+    const plan = [ActionSchema.parse({ action: 'create_shape', shape: 'circle', name: 'Ball', at: 'top-left' }), ActionSchema.parse({ action: 'animate', target: 'Ball', effect: 'spin' })];
     const out = choosePlan(plan, 'add a small blue circle at the top left that bounces', createDocument(), []);
-    expect(out.actions).toEqual([{ action: 'animate', target: 'Ball', effect: 'bounce' }]);
-    expect(choosePlan(plan, 'make the ball spin', createDocument(), []).actions).toEqual(plan);
+    expect(out.actions[1]).toEqual({ action: 'animate', target: 'Ball', effect: 'bounce' });
+    const anim = plan.slice(1);
+    expect(choosePlan(anim, 'make the ball spin', createDocument(), []).actions).toEqual(anim);
+  });
+
+  it('keeps the requested position, colour and count when the model copies an example', () => {
+    // Real SmolLM2 output for 'add "70% Off" at the center and make it wigle'.
+    const copied = [ActionSchema.parse({ action: 'create_text', text: '70% Off', color: 'blue', size: 'large', at: 'bottom', name: '70% Off!' })];
+    expect(choosePlan(copied, 'add "70% Off" at the center and make it wigle', createDocument(), []).actions).toEqual([
+      { action: 'create_text', text: '70% Off', color: 'blue', size: 'large', at: 'center', name: '70% Off!' },
+      { action: 'animate', target: '70% Off!', effect: 'wiggle' },
+    ]);
+    const extra = [ActionSchema.parse({ action: 'create_shape', shape: 'circle', at: 'center', name: 'Bounce!' }), ...copied];
+    expect(choosePlan(extra, 'add "70% Off" at the center and make it wigle', createDocument(), []).source).toBe('rules');
+    const three = [1, 2, 3].map((i) => ActionSchema.parse({ action: 'create_shape', shape: 'star', name: `Star ${i}` }));
+    expect(choosePlan(three, 'add three stars', createDocument(), []).actions).toHaveLength(3);
+    const red = [ActionSchema.parse({ action: 'create_shape', shape: 'circle', color: 'blue', at: 'top', name: 'Ball' })];
+    expect(choosePlan(red, 'add a red square at the top left', createDocument(), []).actions[0]).toMatchObject({ shape: 'rect', color: 'red', at: 'top-left' });
   });
 });
 
@@ -233,5 +254,171 @@ describe('rambling output', () => {
     const r = parsePlan(text);
     expect(r.plan.reply).toBe('Added it.');
     expect(r.plan.actions.map((a) => a.action)).toEqual(['create_shape', 'animate']);
+  });
+});
+
+describe('text requests', () => {
+  const center = (doc: GifDocument, i: number) => ({ x: doc.layers[i].x + doc.layers[i].width / 2, y: doc.layers[i].y + doc.layers[i].height / 2 });
+
+  it('fixes misspelt effect words but not real words or quoted text', () => {
+    expect(fixTypos('add "70% Off" at the center and make it wigle')).toBe('add "70% Off" at the center and make it wiggle');
+    expect(fixTypos('make it bounse and pluse')).toBe('make it bounce and pulse');
+    expect(fixTypos('add a shape that will rotat')).toBe('add a shape that will rotate');
+    expect(fixTypos('add "Wigle Wobel"')).toBe('add "Wigle Wobel"');
+    expect(fixTypos("it's a flat blind")).toBe("it's a flat blind");
+  });
+
+  it('masks quoted text so it cannot split clauses or add effects', () => {
+    expect(maskQuotes('add "Spin to Win!" and \'Sale\', it\'s fine')).toEqual({ masked: 'add "#q0" and "#q1", it\'s fine', quotes: ['Spin to Win!', 'Sale'] });
+  });
+
+  it('rules add quoted text at the center and wiggle it (typo included)', () => {
+    const doc = createDocument(500, 500);
+    const actions = rulePlan('add "70% Off" at the center and make it wigle', doc, []);
+    expect(actions).toEqual([
+      { action: 'create_text', text: '70% Off', name: '70% Off', at: 'center' },
+      { action: 'animate', target: '70% Off', effect: 'wiggle' },
+    ]);
+    const r = executePlan(doc, actions);
+    expect(r.errors).toEqual([]);
+    expect(r.doc.layers[0]).toMatchObject({ type: 'text', text: '70% Off', animation: { preset: 'wiggle' } });
+    expect(center(r.doc, 0).x).toBeCloseTo(250, 0);
+  });
+
+  it('rules read curly quotes, single quotes and unquoted "the text …"', () => {
+    const doc = createDocument(500, 500);
+    expect(rulePlan('Put “Spin to Win!” at the top in red', doc, [])).toEqual([{ action: 'create_text', text: 'Spin to Win!', name: 'Spin to Win!', color: 'red', at: 'top' }]);
+    expect(rulePlan("write 'New!' at the bottom and make it pulse", doc, []).map((a) => a.action)).toEqual(['create_text', 'animate']);
+    expect(rulePlan('add the text Big Sale at the top', doc, [])[0]).toMatchObject({ action: 'create_text', text: 'Big Sale', at: 'top' });
+  });
+
+  it('rules edit an existing text layer named in quotes', () => {
+    const doc = executePlan(createDocument(), [ActionSchema.parse({ action: 'create_text', text: 'Sale' })]).doc;
+    expect(rulePlan('make "Sale" red', doc, [])).toEqual([{ action: 'update', target: 'Sale', color: 'red' }]);
+  });
+
+  it('uses the rules when the model turns quoted text into a shape', () => {
+    const model = [ActionSchema.parse({ action: 'create_shape', shape: 'rect', name: 'Off' }), ActionSchema.parse({ action: 'animate', target: 'Off', effect: 'spin' })];
+    const out = choosePlan(model, 'add "70% Off" at the center and make it wigle', createDocument(), []);
+    expect(out.source).toBe('rules');
+    expect(out.actions[0]).toMatchObject({ action: 'create_text', text: '70% Off' });
+  });
+
+  it('restores the exact text and a forgotten effect in the model plan', () => {
+    const model = [ActionSchema.parse({ action: 'create_text', text: '70 Off', at: 'center' })];
+    const out = choosePlan(model, 'add "70% Off" at the center and make it wigle', createDocument(), []);
+    expect(out.source).toBe('model');
+    expect(out.actions).toEqual([
+      { action: 'create_text', text: '70% Off', name: '70 Off', at: 'center' },
+      { action: 'animate', target: '70 Off', effect: 'wiggle' },
+    ]);
+    const r = executePlan(createDocument(), out.actions);
+    expect(r.errors).toEqual([]);
+    expect(r.doc.layers[0]).toMatchObject({ text: '70% Off', animation: { preset: 'wiggle' } });
+  });
+
+  it('accepts size words for text', () => {
+    const doc = createDocument(500, 500);
+    const r = executePlan(doc, [ActionSchema.parse({ action: 'create_text', text: 'Big', size: 'large' })]);
+    expect(r.doc.layers[0]).toMatchObject({ fontSize: 80 });
+  });
+});
+
+describe('icons, line drawing and the animation priority', () => {
+  const ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" color="currentColor"><g fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20L12 4L20 20Z"/><circle cx="12" cy="15" r="2"/></g></svg>';
+  const icons = { bell: ICON, rocket: ICON };
+
+  it('normalises icon actions, draw effects, swing and draw keyframes', () => {
+    expect(ActionSchema.parse(normalizeActionShape({ action: 'add_icon', name: 'rocket' }))).toEqual({ action: 'create_icon', icon: 'rocket', name: 'rocket' });
+    expect(EffectSchema.parse('draw')).toBe('drawOn');
+    expect(EffectSchema.parse('erase')).toBe('drawOff');
+    expect(EffectSchema.parse('swing')).toBe('wiggle');
+    expect(ActionSchema.parse({ action: 'keyframes', target: 'A', property: 'draw', frames: [{ time: 0, value: 0 }] })).toMatchObject({ property: 'drawEnd' });
+    expect(iconKey('Shopping Cart icon')).toBe('shopping-cart');
+  });
+
+  it('creates an icon as a named group at the requested place and colour', () => {
+    const doc = createDocument(600, 400);
+    const r = executePlan(doc, [ActionSchema.parse({ action: 'create_icon', icon: 'bell', color: 'red', at: 'left', name: 'Bell' })], [], { icons });
+    expect(r.errors).toEqual([]);
+    expect(r.doc.layers).toHaveLength(2);
+    expect(r.doc.groups.map((g) => g.name)).toEqual(['Bell']);
+    expect(r.doc.layers.every((l) => l.type === 'shape' && l.stroke === '#ff0000' && l.strokeEnabled)).toBe(true);
+    const box = unionRects(r.doc.layers.map((l) => layerAABB(l)))!;
+    expect(box.x + box.width / 2).toBeCloseTo(600 * 0.18, -1);
+    expect(executePlan(doc, [ActionSchema.parse({ action: 'create_icon', icon: 'unicorn' })], [], { icons }).errors[0]).toMatch(/No icon found/);
+  });
+
+  it('draws icons on part by part, and keyframed drawing gives filled shapes an outline', () => {
+    const doc = createDocument(600, 400);
+    const r = executePlan(doc, [ActionSchema.parse({ action: 'create_icon', icon: 'bell', name: 'Bell' }), ActionSchema.parse({ action: 'animate', target: 'Bell', effect: 'drawOn' })], [], { icons });
+    expect(r.errors).toEqual([]);
+    const starts = r.doc.layers.map((l) => (l.keyframes.drawEnd ?? [])[0]?.time);
+    expect(starts).toEqual([0, 0.1]);
+    expect(r.doc.layers.every((l) => l.animation.preset === 'none')).toBe(true);
+
+    const box = executePlan(doc, [ActionSchema.parse({ action: 'create_shape', shape: 'rect', name: 'Box' }), ActionSchema.parse({ action: 'keyframes', target: 'Box', property: 'draw', frames: [{ time: 0, value: 0 }, { time: 2, value: 100 }] })]);
+    expect(box.doc.layers[0]).toMatchObject({ strokeEnabled: true, drawFill: true });
+    expect(box.doc.layers[0].keyframes.drawEnd?.map((k) => k.value)).toEqual([0, 1]);
+    const text = executePlan(doc, [ActionSchema.parse({ action: 'create_text', text: 'Hi' }), ActionSchema.parse({ action: 'animate', target: 'Hi', effect: 'drawOn' })]);
+    expect(text.errors[0]).toMatch(/Only shapes and icons/);
+  });
+
+  it('rules: icons, drawing words and swing as the wiggle preset', () => {
+    const doc = createDocument(600, 400);
+    expect(rulePlan('add a red rocket icon at the top that draws itself and swings', doc, [])).toEqual([
+      { action: 'create_icon', icon: 'rocket', name: 'Rocket', color: 'red', at: 'top' },
+      { action: 'animate', target: 'Rocket', effect: 'drawOn' },
+      { action: 'animate', target: 'Rocket', effect: 'wiggle' },
+    ]);
+    expect(rulePlan('add an icon of a shopping cart', doc, [])[0]).toMatchObject({ action: 'create_icon', icon: 'shopping cart' });
+    // "rocket" is not "rock".
+    expect(rulePlan('add a rocket icon', doc, [])).toHaveLength(1);
+  });
+
+  it('adds requested effects the model forgot, and keeps the model plan when it created the same icon', () => {
+    const model = [ActionSchema.parse({ action: 'create_icon', icon: 'bell', at: 'center', name: 'Bell' })];
+    const out = choosePlan(model, 'add a bell icon on the left that draws itself and wiggles', createDocument(), []);
+    expect(out.source).toBe('model');
+    expect(out.actions).toEqual([
+      { action: 'create_icon', icon: 'bell', at: 'left', name: 'Bell' },
+      { action: 'animate', target: 'Bell', effect: 'drawOn' },
+      { action: 'animate', target: 'Bell', effect: 'wiggle' },
+    ]);
+    const partial = [...model, ActionSchema.parse({ action: 'animate', target: 'Bell', effect: 'wiggle' })];
+    expect(choosePlan(partial, 'add a bell icon that wiggles and draws itself', createDocument(), []).actions.map((a) => (a.action === 'animate' ? a.effect : a.action))).toEqual(['create_icon', 'wiggle', 'drawOn']);
+  });
+
+  it('every few-shot answer parses cleanly and applies without errors', () => {
+    for (const s of FEW_SHOTS) {
+      const p = parsePlan(s.answer);
+      expect(p.warnings).toEqual([]);
+      const doc = s.context.includes('"Title"') ? executePlan(createDocument(600, 300), [ActionSchema.parse({ action: 'create_text', text: 'Hello', name: 'Title' })]).doc : createDocument(600, 400);
+      if (s.context.includes('"body"')) continue; // the car scene is covered above
+      expect(executePlan(doc, p.plan.actions, [], { icons }).errors).toEqual([]);
+    }
+    expect(SYSTEM_PROMPT).toMatch(/If an effect matches the request/);
+    expect(SYSTEM_PROMPT).toMatch(/create_icon/);
+  });
+});
+
+describe('real-model mistakes (SmolLM2, 4 few-shots)', () => {
+  it('drops keyframes copied from the examples that the request never asked for', () => {
+    const copied = [
+      ActionSchema.parse({ action: 'create_shape', shape: 'star', color: 'yellow', at: 'center', name: 'Star' }),
+      ActionSchema.parse({ action: 'animate', target: 'Star', effect: 'spin' }),
+      ActionSchema.parse({ action: 'keyframes', target: 'Star', property: 'scale', frames: [{ time: 0, value: 1 }, { time: 0.5, value: 1.5 }], repeat: 'loop' }),
+    ];
+    expect(choosePlan(copied, 'Add a yellow star in the center and make it spin', createDocument(), []).actions.map((a) => a.action)).toEqual(['create_shape', 'animate']);
+    expect(dropUnaskedKeyframes(copied, 'make the star grow to 2x and back')).toHaveLength(3);
+    expect(dropUnaskedKeyframes(copied, 'make the star pulse')).toHaveLength(3);
+  });
+
+  it('only shows the model reply as an explanation when it returned no actions on purpose', async () => {
+    const doc = createDocument();
+    const lied = await applyModelOutput('{"reply":"Added background music.","actions":[{"action":"create_audio","source":"x.mp3"}]}', 'add background music', doc, []);
+    expect(lied).toMatchObject({ source: 'none', declined: false });
+    const honest = await applyModelOutput(`{"reply":"I can't add sound.","actions":[]}`, 'add background music', doc, []);
+    expect(honest).toMatchObject({ source: 'none', declined: true, reply: "I can't add sound." });
   });
 });

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { DEFAULT_PEN, type PenSettings } from '../engine/freehand';
 import type { AnimationSettings, Background, GifDocument, Keyframe, KeyProp, Layer, LayerGroup, ShapeKind, TextLayer } from '../types/document';
 import { cloneLayer, remapMasks, createDocument, MAX_DURATION, MIN_DURATION, refitText } from '../engine/factory';
 import { layerAABB, scaledBox, type Rect } from '../engine/geometry';
@@ -6,9 +7,9 @@ import { hasTrack, isKeyProp, resolveLayer, round4, sortTrack, upsertKeyframe } 
 import { frameCount, snapToFrame } from '../engine/renderer';
 import { expandToGroups, fullySelectedGroups, groupLayers, normalizeGroups, placeLayers, remapGroups, restack, ungroup, type StackOp } from '../engine/groups';
 
-export type Tool = 'select' | 'text' | 'shape';
+export type Tool = 'select' | 'text' | 'shape' | 'pen';
 export type AlignKind = 'left' | 'centerH' | 'right' | 'top' | 'middleV' | 'bottom';
-export type Dialog = 'newDocument' | 'export' | 'background' | 'shortcuts' | null;
+export type Dialog = 'newDocument' | 'export' | 'background' | 'shortcuts' | 'icons' | null;
 
 /** Sidebar sections that can be shown / hidden from the toggle bar above the Layers panel. */
 export type SidebarSection = 'layers' | 'properties' | 'mask' | 'timing' | 'animation';
@@ -64,6 +65,8 @@ export interface EditorState {
   selectedIds: string[];
   tool: Tool;
   shapeKind: ShapeKind;
+  /** Pen tool colour, width and smoothing (kept for the session). */
+  pen: PenSettings;
   zoom: number;
   /** Increments to ask the workspace to re-fit the canvas. */
   fitRequest: number;
@@ -148,6 +151,7 @@ export interface EditorState {
   toggleSelect: (id: string) => void;
   selectAll: () => void;
   setTool: (tool: Tool, shapeKind?: ShapeKind) => void;
+  setPen: (patch: Partial<PenSettings>) => void;
   setEditingText: (id: string | null) => void;
 
   // view
@@ -230,6 +234,7 @@ export const useEditor = create<EditorState>()((set, get) => {
     selectedIds: [],
     tool: 'select',
     shapeKind: 'circle',
+    pen: DEFAULT_PEN,
     zoom: 1,
     fitRequest: 0,
     currentTime: 0,
@@ -585,6 +590,7 @@ export const useEditor = create<EditorState>()((set, get) => {
       set((s) => ({ selectedIds: s.selectedIds.includes(id) ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id] })),
     selectAll: () => set((s) => ({ selectedIds: s.doc.layers.filter((l) => l.visible && !l.locked).map((l) => l.id) })),
     setTool: (tool, shapeKind) => set((s) => ({ tool, shapeKind: shapeKind ?? s.shapeKind, editingTextId: null })),
+    setPen: (patch) => set((s) => ({ pen: { ...s.pen, ...patch } })),
     setEditingText: (id) => set({ editingTextId: id }),
 
     // ---- view ----------------------------------------------------------------

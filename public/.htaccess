@@ -1,0 +1,38 @@
+# Apache settings for hosting the built app (dist/) as static files.
+# Vite copies this file from public/ to dist/. Every block is optional: it
+# only applies when the module is enabled.
+
+# Cross-origin isolation: lets the on-device AI use several CPU threads
+# (SharedArrayBuffer). Without it the AI still works, just slower.
+<IfModule mod_headers.c>
+  Header always set Cross-Origin-Opener-Policy "same-origin"
+  Header always set Cross-Origin-Embedder-Policy "credentialless"
+</IfModule>
+
+<IfModule mod_mime.c>
+  AddType application/json .json
+  AddType application/wasm .wasm
+  AddType text/javascript .js .mjs
+  AddType image/svg+xml .svg
+</IfModule>
+
+# Icon name lists and chunks (public/icons) are plain JSON: compress them.
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json image/svg+xml application/wasm
+</IfModule>
+
+<IfModule mod_expires.c>
+  ExpiresActive On
+  # Hashed build output never changes under the same name.
+  <FilesMatch "\.(js|css|wasm|woff2?)$">
+    ExpiresDefault "access plus 1 year"
+  </FilesMatch>
+  # Icons change only when the icon packages are updated.
+  <FilesMatch "\.json$">
+    ExpiresDefault "access plus 7 days"
+  </FilesMatch>
+  # Always fetch the newest page.
+  <FilesMatch "\.html$">
+    ExpiresDefault "access plus 0 seconds"
+  </FilesMatch>
+</IfModule>

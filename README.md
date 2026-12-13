@@ -6,7 +6,10 @@ A Photopea / Canva-style **motion graphics** editor (formerly *Easy GIF Creator*
 
 - **Documents**: a startup / *New* dialog with custom width × height and presets (500×500 Square, 800×600 Banner, 1080×1080 Social, 300×250 Ad, 728×90 Leaderboard, Story, HD, Emoji), plus a solid, transparent or image background (cover / contain / stretch).
 - **Drag & drop**: drop PNG / JPG / SVG / WebP / GIF files on the canvas, either **as layers** or **as the background**. Dropping a project `.json` opens it.
-- **Tools**: Select/Move/Transform, Text (click to place, type in place, double-click to edit), Shapes (rectangle, rounded rectangle, circle/ellipse, triangle, star, polygon, heart, arrow, line). Shapes can be clicked to add or dragged out. There's also Image upload and Background settings.
+- **Tools**: Select/Move/Transform, Text (click to place, type in place, double-click to edit), **Pen** (draw freehand lines), Shapes (rectangle, rounded rectangle, circle/ellipse, triangle, star, polygon, heart, arrow, line), **Icon library**, Image upload and Background settings. Shapes can be clicked to add or dragged out.
+- **Icon library** (K): search ~76,000 free icons from 14 sets (Lucide, Tabler, Phosphor, Material, Fluent, Heroicons, Bootstrap, Remix, Carbon, Font Awesome, Simple Icons…), pick a colour, and add them as editable shapes. The icons are served as static files from `public/icons/` and only load when the modal is open.
+- **Pen** (P): draw freehand strokes with adjustable colour, width and smoothing. Each stroke becomes an editable outline shape.
+- **Line drawing**: animate a shape's outline being drawn: Draw on, Draw off, Draw on & off and Trace, staggered across an icon's parts. Draw start / Draw end are keyframable too.
 - **Canvas**: move, resize (8 handles, Shift keeps the aspect ratio) and rotate (Shift snaps to 15°). It has multi-selection (Shift-click or marquee), **snap-to-centre and edge guides** (Alt turns them off) and path-accurate hit-testing, so you can click *through* the hole of an unfilled ring.
 - **Alignment bar**: left / centre / right / top / middle / bottom. With one layer selected, it aligns to the canvas. With several selected, it aligns to the **largest** one, so text centres inside a circle without moving the circle.
 - **Context menu** (canvas & layers panel): Bring to Front, Bring Forward, Send Backward, Send to Back, Group / Ungroup, Duplicate, Lock, Hide, Delete.
@@ -54,6 +57,7 @@ A Photopea / Canva-style **motion graphics** editor (formerly *Easy GIF Creator*
   - A small language model (SmolLM2-360M, about 270–365 MB, downloaded once and cached) runs in a Web Worker in your browser. Nothing is sent to a server.
   - Its answer is strict JSON. The app repairs and validates it, then applies it to the canvas as one undo step.
   - Imported SVG parts can be targeted by shape and position: round parts at the bottom of a group are tagged as wheels.
+  - It can add icons from the icon library ("add a rocket icon that draws itself"), and uses preset effects first, keyframes and motion paths only when no preset fits, and says so when something isn't possible.
   - While AI is off, nothing is downloaded or kept in memory. Turning it off terminates the worker.
   - The optional LoRA fine-tuning kit is in [`ai-training/`](ai-training/README.md).
 
@@ -107,8 +111,9 @@ src/
 
 ```bash
 npm install
-npm run dev          # start the dev server
+npm run dev          # start the dev server (writes the icon library to public/icons/ on first run, ~1 min)
 npm run build        # type-check + production build (dist/)
+npm run icons        # rebuild the icon library after updating the @iconify-json/* packages
 npm run preview      # serve the production build
 npm test             # unit tests (Vitest)
 npm run test:e2e     # end-to-end tests (Playwright; builds and serves the app)
@@ -116,6 +121,8 @@ E2E_DEV=1 npm run test:e2e   # E2E against the dev server, React warnings fail t
 ```
 
 The first E2E run needs a browser: `npx playwright install chromium`.
+
+Hosting on Apache (e.g. Laragon): copy `dist/` to the web root. Its `.htaccess` compresses and caches the icon files and sends the cross-origin isolation headers the AI uses for multi-threading. Other hosts need the same two headers: `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`.
 
 ## Tests
 

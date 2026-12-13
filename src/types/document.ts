@@ -75,7 +75,10 @@ export type KeyProp =
   | 'strokeWidth'
   | 'color'
   | 'strokeColor'
-  | 'gradientAngle';
+  | 'gradientAngle'
+  /** Line drawing: where the visible part of a shape's outline starts / ends (0..1). */
+  | 'drawStart'
+  | 'drawEnd';
 
 export interface Keyframe {
   id: string;
@@ -172,6 +175,15 @@ export interface ShapeLayer extends BaseLayer, GradientFill {
   pathData: string;
   /** How overlapping sub-paths fill (holes in letters / icons usually need 'evenodd'). */
   fillRule: 'nonzero' | 'evenodd';
+  /**
+   * Line drawing ("trim path"): only the part of the outline between drawStart
+   * and drawEnd (0..1 of its length) is stroked. Keyframe them to draw the line
+   * on or off. 0 / 1 = the whole outline (see engine/strokeDraw.ts).
+   */
+  drawStart: number;
+  drawEnd: number;
+  /** Reveal the fill together with the line: fill opacity = drawn share of the outline. */
+  drawFill: boolean;
 }
 
 export type TextAlign = 'left' | 'center' | 'right';

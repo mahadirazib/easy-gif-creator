@@ -224,6 +224,9 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
       cornerRadius: Math.max(0, num(l.cornerRadius, 0)),
       points: clampNum(int(l.points, 5), 3, 50),
       innerRatio: clampNum(num(l.innerRatio, 0.45), 0.1, 0.95),
+      drawStart: clampNum(num(l.drawStart, 0), 0, 1),
+      drawEnd: clampNum(num(l.drawEnd, 1), 0, 1),
+      drawFill: bool(l.drawFill, false),
     };
     return shape;
   }

@@ -13,7 +13,7 @@ ai-training/
   requirements.txt       Python deps for training and export
 ```
 
-## 1. Generate data (Node, no extra deps)
+## 1. Generate data (Node, uses the project's dev dependencies)
 
 ```bash
 node ai-training/generate_dataset.mjs --count 6000 --seed 42
@@ -24,6 +24,8 @@ Every example is:
 - a random canvas: sizes, shapes, text, and sometimes an imported "SVG" group with round parts tagged as wheels;
 - a natural-language request;
 - the exact target JSON.
+
+The templates follow the app's animation priority: **presets first** ("swing" → wiggle, "hover" → float, "pop in" → zoomIn), **keyframes / multi-point moves only when no preset fits** (exact counts, angles, colours, arcs, zigzags), and **refusals** for what the editor can't do (sound, 3D, filters…), where the reply explains and the impossible part is left out. There are also icon (`create_icon`) and line-drawing (`drawOn`, `drawOff`, `drawOnOff`, `trace`, `drawEnd` keyframes) examples. Icons are validated with a stand-in drawing (the real icons come from the app's icon library at runtime).
 
 The script runs each target through the app's `parsePlan` + `executePlan` and drops anything that wouldn't apply cleanly, so the data can't drift from the real schema. To teach new phrasing, add templates in `src/generate.ts`.
 

@@ -146,6 +146,12 @@ export function useKeyboardShortcuts(): void {
             case 'b':
               s.openDialog('background');
               break;
+            case 'k':
+              s.openDialog('icons');
+              break;
+            case 'p':
+              s.setTool('pen');
+              break;
             case '?':
               s.openDialog('shortcuts');
               break;

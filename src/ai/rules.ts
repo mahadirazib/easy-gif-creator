@@ -8,16 +8,22 @@
 import type { GifDocument } from '../types/document';
 import { parseColor } from '../lib/svgColor';
 import type { AiAction, Effect, PositionWord } from './schema';
-import { EffectSchema, PositionSchema, ShapeSchema } from './schema';
-import { resolveTarget } from './execute';
+import { DRAW_EFFECTS, EffectSchema, PositionSchema, ShapeSchema } from './schema';
+import { resolvePosition, resolveTarget } from './execute';
+import { fixTypos, maskQuotes } from './text';
 
 const SHAPE_WORDS = /\b(square|rectangle|rect|box|rounded rectangle|circle|ellipse|oval|dot|ball|triangle|star|polygon|hexagon|pentagon|heart|arrow|line)s?\b/;
 const EFFECT_WORDS =
-  /\b(spin(?:s|ning)?|rotat(?:e|es|ing)|turn(?:s|ing)?|pulse(?:s)?|pulsat(?:e|es|ing)|bounc(?:e|es|ing)|jump(?:s|ing)?|blink(?:s|ing)?|flash(?:es|ing)?|shak(?:e|es|ing)|wiggl(?:e|es|ing)|wobbl(?:e|es|ing)|float(?:s|ing)?|hover(?:s|ing)?|fade(?:s)? ?in|fade(?:s)? ?out|zoom(?:s)? ?in|zoom(?:s)? ?out|grow(?:s|ing)?|shrink(?:s|ing)?|slide(?:s)? in(?: from(?: the)? (?:left|right|top|bottom))?)\b/g;
+  /\b(draws? on and off|draws? (?:itself|themselves|on|in)|(?:being|gets?|is) drawn(?: on)?|sketch(?:es|ing)?(?: itself)?|handwrit(?:e|es|ing)|trac(?:e|es|ing)(?: (?:the|its) outlines?)?|eras(?:e|es|ing)(?: itself)?|draws? off|swing(?:s|ing)?|rock(?:s|ing)?|sway(?:s|ing)?|spin(?:s|ning)?|rotat(?:e|es|ing)|turn(?:s|ing)?|pulse(?:s)?|pulsat(?:e|es|ing)|bounc(?:e|es|ing)|jump(?:s|ing)?|blink(?:s|ing)?|flash(?:es|ing)?|shak(?:e|es|ing)|wiggl(?:e|es|ing)|wobbl(?:e|es|ing)|float(?:s|ing)?|hover(?:s|ing)?|fade(?:s)? ?in|fade(?:s)? ?out|zoom(?:s)? ?in|zoom(?:s)? ?out|grow(?:s|ing)?|shrink(?:s|ing)?|slide(?:s)? in(?: from(?: the)? (?:left|right|top|bottom))?)\b/g;
 const POS_WORDS = /\b(?:in|at|to|on)(?: the)? (center|centre|middle|top[- ]left|top[- ]right|bottom[- ]left|bottom[- ]right|top|bottom|left|right)\b/;
 
 function effectFor(word: string, reverse: boolean): Effect | null {
   const w = word.replace(/\s+/g, '');
+  if (/^draws?onandoff/.test(w)) return 'drawOnOff';
+  if (/^(draws?(itself|themselves|on|in)|(being|gets?|is)drawn|sketch|handwrit)/.test(w)) return 'drawOn';
+  if (/^(eras|draws?off)/.test(w)) return 'drawOff';
+  if (/^trac/.test(w)) return 'trace';
+  if (/^(swing|rock|sway)/.test(w)) return 'wiggle';
   if (/^(spin|rotat|turn)/.test(w)) return reverse ? 'spinReverse' : 'spin';
   if (/^slide/.test(w)) {
     const dir = /right/.test(word) ? 'Right' : /top/.test(word) ? 'Top' : /bottom/.test(word) ? 'Bottom' : 'Left';
@@ -60,9 +66,11 @@ function effectActions(target: string, effects: Effect[], doc: Pick<GifDocument,
   const out: AiAction[] = [];
   let preset = false;
   for (const e of effects) {
-    if (e === 'fadeIn' || e === 'fadeOut' || !preset) {
+    // Fades and line drawing combine with a preset; only one looping preset per layer.
+    const combines = e === 'fadeIn' || e === 'fadeOut' || (DRAW_EFFECTS as readonly string[]).includes(e);
+    if (combines || !preset) {
       out.push({ action: 'animate', target, effect: e });
-      if (e !== 'fadeIn' && e !== 'fadeOut') preset = true;
+      if (!combines) preset = true;
     } else if (e === 'pulse') {
       const d = doc.duration;
       out.push({ action: 'keyframes', target, property: 'scale', frames: [0, 0.25, 0.5, 0.75, 1].map((f, i) => ({ time: Math.round(d * f * 100) / 100, value: i % 2 ? 1.2 : 1 })) });
@@ -81,12 +89,17 @@ function clauses(text: string): string[] {
     .filter(Boolean);
 }
 
+/** Unquoted text after "add the text …" / "a title saying …", up to a position or the end. */
+const UNQUOTED_TEXT = /\b(?:add|write|type|put|insert|create)\s+(?:a |the |some )?(?:text|title|label|caption|heading|words?)\s+(?:saying\s+|that says\s+|reading\s+)?(.+?)(?=\s+(?:at|in|on|to)\s+(?:the\s+)?(?:center|centre|middle|top|bottom|left|right)\b|\s+in\s+[a-z]+$|$)/i;
+
 export function rulePlan(request: string, doc: GifDocument, selectedIds: readonly string[]): AiAction[] {
+  // Quoted text is masked so "Spin to Win!" can't add a spin or split the clause at "!".
+  const { masked, quotes } = maskQuotes(fixTypos(request));
   const actions: AiAction[] = [];
   let last: string | null = null; // most recently mentioned target
   let subject: string | null = null; // the "thing" talked about: a group like "car" rather than its wheels
   let counter = 0;
-  for (const clause of clauses(request)) {
+  for (const clause of clauses(masked)) {
     const low = clause.toLowerCase();
     const color = findColor(clause);
     const at = findPosition(clause);
@@ -100,12 +113,27 @@ export function rulePlan(request: string, doc: GifDocument, selectedIds: readonl
     }
 
     // Create.
-    const create = low.match(/\b(add|create|draw|insert|put|place|make)\b/);
+    const create = low.match(/\b(add|create|draw|insert|put|place|make|write|type)\b/);
     const shapeM = low.match(SHAPE_WORDS);
-    const textM = clause.match(/\b(?:text|title|label|caption|words?)\b[^"'“]*["'“]([^"'”]+)["'”]/i) ?? clause.match(/\b(?:add|write|type)\s+["'“]([^"'”]+)["'”]/i);
-    if (create && textM) {
-      const name = `Text ${++counter}`;
-      actions.push({ action: 'create_text', text: textM[1], name, ...(color ? { color } : {}), ...(at ? { at } : {}) });
+    const quoteM = clause.match(/"#q(\d+)"/);
+    const quoted = quoteM ? quotes[Number(quoteM[1])] : undefined;
+    // `make "Sale" red` edits an existing layer; `make a "Sale" text` / `add "Sale"` creates one.
+    const editsExisting = quoted !== undefined && !!resolveTarget(doc, quoted, selectedIds, []).length && !/\b(add|create|write|type|insert)\b/.test(low);
+    const text = quoted !== undefined && !editsExisting ? quoted : !quoteM ? clause.match(UNQUOTED_TEXT)?.[1]?.trim() : undefined;
+    if (create && text) {
+      const name = text.length > 24 ? text.slice(0, 24) : text;
+      counter++;
+      actions.push({ action: 'create_text', text, name, ...(color ? { color } : {}), ...(at ? { at } : {}) });
+      last = name;
+      actions.push(...effectActions(name, effects, doc));
+      continue;
+    }
+    const icon = create && findIcon(low);
+    if (icon) {
+      const name = icon.replace(/\b\w/g, (c) => c.toUpperCase());
+      const size = /\b(small|tiny|little)\b/.test(low) ? 'small' : /\b(large|big|huge)\b/.test(low) ? 'large' : undefined;
+      counter++;
+      actions.push({ action: 'create_icon', icon, name, ...(color ? { color } : {}), ...(size ? { size } : {}), ...(at ? { at } : {}) });
       last = name;
       actions.push(...effectActions(name, effects, doc));
       continue;
@@ -121,7 +149,7 @@ export function rulePlan(request: string, doc: GifDocument, selectedIds: readonl
     }
 
     // Find what the clause is about: "the wheels", "my car", "it"…
-    const guessed = guessTarget(clause, doc, selectedIds);
+    const guessed = quoted !== undefined && editsExisting ? quoted : guessTarget(clause, doc, selectedIds);
     const pronoun = /\b(it|them|this|that)\b/i.test(clause);
     const target: string | null = guessed ?? (pronoun ? (subject ?? last) : last);
     if (!target) continue;
@@ -141,7 +169,9 @@ export function rulePlan(request: string, doc: GifDocument, selectedIds: readonl
     if (move) {
       const off = (w: string | undefined) => (w ? ((/^(left|right|top|bottom)$/.test(w) && /across|offscreen|off screen|off-screen/.test(low) ? `offscreen-${w}` : w) as PositionWord) : undefined);
       const from = off(move[1]);
-      actions.push({ action: 'move', target, to: off(move[2]) ?? 'center', ...(from ? { from } : {}) });
+      const to = off(move[2]) ?? 'center';
+      const via = pathVia(low, from, to, doc);
+      actions.push({ action: 'move', target, to, ...(from ? { from } : {}), ...(via ? { via } : {}) });
       const rest = effects.filter((e) => !(e === 'spin' && /\bmove\b/.test(low) && !/\b(spin|rotat)/.test(low)));
       actions.push(...effectActions(target, rest, doc));
       continue;
@@ -151,6 +181,39 @@ export function rulePlan(request: string, doc: GifDocument, selectedIds: readonl
     actions.push(...effectActions(target, effects, doc));
   }
   return actions;
+}
+
+/** "add a red rocket icon" → "rocket"; "an icon of a shopping cart" → "shopping cart". */
+function findIcon(low: string): string | null {
+  const skip = /^(add|create|draw|insert|put|place|make|write|a|an|the|some|small|tiny|little|large|big|huge|medium|new|nice|cute|simple|me|us|please|then|and)$/;
+  for (const re of [/\bicons? (?:of|for|showing) (?:an? |the )?([a-z]+(?: [a-z]+)?)/, /\b((?:[a-z]+ ){0,3}[a-z]+) icons?\b/]) {
+    const m = low.match(re);
+    const words = m ? m[1].split(' ').filter((w) => !skip.test(w) && !(w.length > 2 && parseColor(w))) : [];
+    if (words.length) return words.slice(-2).join(' ');
+  }
+  return null;
+}
+
+/** In-between points for "in an arc" / "zigzag" moves (centre px, like the executor expects). */
+function pathVia(low: string, from: PositionWord | undefined, to: PositionWord, doc: GifDocument): ({ x: number; y: number } | PositionWord)[] | undefined {
+  const arc = /\b(arc|curve|curved|hop|jump over|rainbow)\b/.test(low);
+  const zig = /\b(zig ?zag|zig-zag|wave|wavy|snake)\b/.test(low);
+  if (!arc && !zig) return undefined;
+  const p = (w: PositionWord | undefined) => (w ? resolvePosition(w, doc, 0, 0) : { x: doc.width / 2, y: doc.height / 2 });
+  const a = p(from);
+  const b = p(to);
+  const horizontal = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
+  const lerp = (t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  if (arc) {
+    const m = lerp(0.5);
+    return [horizontal ? { x: Math.round(m.x), y: Math.round(Math.max(doc.height * 0.1, Math.min(a.y, b.y) - doc.height * 0.3)) } : { x: Math.round(Math.max(doc.width * 0.1, Math.min(a.x, b.x) - doc.width * 0.3)), y: Math.round(m.y) }];
+  }
+  const amp = (horizontal ? doc.height : doc.width) * 0.15;
+  return [0.2, 0.4, 0.6, 0.8].map((t, i) => {
+    const q = lerp(t);
+    const d = i % 2 ? amp : -amp;
+    return horizontal ? { x: Math.round(q.x), y: Math.round(q.y + d) } : { x: Math.round(q.x + d), y: Math.round(q.y) };
+  });
 }
 
 /** Longest phrase in the clause that resolves to existing layers. */
@@ -177,14 +240,74 @@ function guessTarget(clause: string, doc: GifDocument, selectedIds: readonly str
  * swap in an asked-for effect the plan doesn't use yet.
  */
 export function correctEffects(actions: AiAction[], request: string): AiAction[] {
-  const asked = findEffects(request.toLowerCase());
+  const asked: Effect[] = findEffects(maskQuotes(fixTypos(request)).masked.toLowerCase()).filter((e) => e !== 'none');
   if (!asked.length) return actions;
+  const combines = (e: Effect) => e === 'fadeIn' || e === 'fadeOut' || (DRAW_EFFECTS as readonly string[]).includes(e);
+  if (!actions.some((a) => a.action === 'animate')) {
+    // The model created something but forgot the effects: animate what it created (one preset + any fades / line drawing).
+    const made = [...actions].reverse().find(isCreate);
+    const name = made && (made.action === 'create_text' ? (made.name ?? made.text.slice(0, 24)) : made.action === 'create_icon' ? (made.name ?? made.icon.replace(/\b\w/g, (c) => c.toUpperCase())) : made.name);
+    if (!name) return actions;
+    const firstPreset = asked.find((e) => !combines(e));
+    return [...actions, ...asked.filter((e) => combines(e) || e === firstPreset).map((effect): AiAction => ({ action: 'animate', target: name, effect }))];
+  }
   const used = new Set(actions.flatMap((a) => (a.action === 'animate' ? [a.effect] : [])));
   const unused = asked.filter((e) => !used.has(e));
-  return actions.map((a) => {
+  const out = actions.map((a) => {
     if (a.action !== 'animate' || asked.includes(a.effect) || a.effect === 'none') return a;
     const swap = unused.shift();
     return swap ? { ...a, effect: swap } : a;
+  });
+  // A requested fade or line drawing the model left out: add it to the layer it animated.
+  const target = out.find((a): a is Extract<AiAction, { action: 'animate' }> => a.action === 'animate')?.target;
+  const now = new Set(out.flatMap((a) => (a.action === 'animate' ? [a.effect] : [])));
+  for (const e of asked) if (target && combines(e) && !now.has(e)) out.push({ action: 'animate', target, effect: e });
+  return out;
+}
+
+/** Words that ask for each keyframed property; keyframes nobody asked for are copied from the few-shot examples. */
+const PROPERTY_WORDS: Record<string, RegExp> = {
+  x: /\b(move|moves|moving|left|right|across|slide|arc|path|position|horizontal|x|zig|zag|wave|curve|go|goes|travel|fly|flies|jump|bob|bounce)/,
+  y: /\b(move|moves|moving|up|down|top|bottom|rise|fall|drop|arc|path|position|vertical|y|zig|zag|wave|curve|go|goes|travel|fly|flies|jump|bob|hover|float|bounce)/,
+  scale: /\b(pulse|pulsing|grow|grows|shrink|scale|size|bigger|smaller|larger|zoom|pop|beat|throb|heart|double|half|[0-9.]+ ?x\b)/,
+  rotation: /\b(rotat|spin|turn|tilt|swing|degree|angle|rock|twist|flip|°)/,
+  opacity: /\b(fade|blink|opacity|appear|disappear|transparent|visible|invisible|flash|flicker|hide|show)/,
+  color: /\b(colou?r|turn|change|red|blue|green|yellow|orange|purple|pink|white|black|gr[ae]y|gold|teal|navy|cyan|magenta|lime|#[0-9a-f]{3,6})/,
+  drawStart: /\b(draw|drawn|outline|trace|erase|sketch|line)/,
+  drawEnd: /\b(draw|drawn|outline|trace|erase|sketch|line)/,
+};
+
+/** Removes keyframes for properties the request never mentions (small models copy them from the examples). */
+export function dropUnaskedKeyframes(actions: AiAction[], request: string): AiAction[] {
+  const low = maskQuotes(fixTypos(request)).masked.toLowerCase();
+  return actions.filter((a) => a.action !== 'keyframes' || PROPERTY_WORDS[a.property].test(low));
+}
+
+type Create = Extract<AiAction, { action: 'create_shape' | 'create_text' | 'create_icon' }>;
+const isCreate = (a: AiAction): a is Create => a.action === 'create_shape' || a.action === 'create_text' || a.action === 'create_icon';
+
+/**
+ * Cross-checks what the model creates against what the request literally asks
+ * for. Small models copy the few-shot examples (an extra circle, "bottom"
+ * instead of "center", a shape instead of quoted text), while the keyword rules
+ * read "add "70% Off" at the center" exactly. Returns null when the two
+ * disagree on what to create, so the rules plan is used instead.
+ */
+function alignCreates(model: AiAction[], rules: AiAction[], request: string): AiAction[] | null {
+  const wanted = rules.filter(isCreate);
+  if (!wanted.length) return model;
+  const made = model.filter(isCreate);
+  if (made.length !== wanted.length) return /\b(two|three|four|five|six|seven|eight|nine|ten|several|some|many|few|\d+)\b/i.test(maskQuotes(request).masked) ? model : null;
+  if (made.some((m, i) => m.action !== wanted[i].action)) return null;
+  let i = 0;
+  return model.map((a) => {
+    if (!isCreate(a)) return a;
+    const r = wanted[i++];
+    const out: Create = { ...a, ...(r.at ? { at: r.at } : {}), ...(r.color ? { color: r.color } : {}) } as Create;
+    if (out.action === 'create_shape' && r.action === 'create_shape') out.shape = r.shape;
+    // The user's exact text; the old text stays as the name so later actions still find the layer.
+    if (out.action === 'create_text' && r.action === 'create_text' && out.text !== r.text) return { ...out, text: r.text, name: out.name ?? out.text.slice(0, 24) };
+    return out;
   });
 }
 
@@ -194,7 +317,13 @@ export function correctEffects(actions: AiAction[], request: string): AiAction[]
  * sometimes return chatter without actions.
  */
 export function choosePlan(modelActions: AiAction[], request: string, doc: GifDocument, selectedIds: readonly string[]): { actions: AiAction[]; source: 'model' | 'rules' | 'none' } {
-  if (modelActions.length) return { actions: correctEffects(modelActions, request), source: 'model' };
   const rules = rulePlan(request, doc, selectedIds);
+  if (modelActions.length) {
+    const aligned = alignCreates(modelActions, rules, request);
+    if (aligned) {
+      const cleaned = dropUnaskedKeyframes(aligned, request);
+      if (cleaned.length) return { actions: correctEffects(cleaned, request), source: 'model' };
+    }
+  }
   return rules.length ? { actions: rules, source: 'rules' } : { actions: [], source: 'none' };
 }

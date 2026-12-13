@@ -11,6 +11,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+import { JSDOM } from 'jsdom';
+
+// Icons are validated through the app's SVG importer, which needs a DOMParser.
+globalThis.DOMParser = new JSDOM('').window.DOMParser;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');

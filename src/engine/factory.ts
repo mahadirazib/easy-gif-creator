@@ -131,6 +131,9 @@ export function createShapeLayer(doc: GifDocument, shape: ShapeKind, partial: Pa
     innerRatio: 0.45,
     pathData: '',
     fillRule: 'nonzero',
+    drawStart: 0,
+    drawEnd: 1,
+    drawFill: false,
     ...partial,
   };
   return layer;

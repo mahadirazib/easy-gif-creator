@@ -7,9 +7,11 @@ import {
   ImagePlus,
   Minus,
   PenTool,
+  Pencil,
   MousePointer2,
   RectangleHorizontal,
   Shapes,
+  Smile,
   Square,
   Star,
   Triangle,
@@ -81,6 +83,10 @@ export function Toolbar() {
         <Type size={18} />
       </ToolButton>
 
+      <ToolButton active={tool === 'pen'} onClick={() => setTool(tool === 'pen' ? 'select' : 'pen')} label="Pen: draw freehand lines" shortcut="P" testId="tool-pen">
+        <Pencil size={18} />
+      </ToolButton>
+
       <div className="relative" ref={flyoutRef}>
         <ToolButton active={tool === 'shape' || shapesOpen} onClick={() => setShapesOpen((o) => !o)} label="Shapes" shortcut="S" testId="tool-shapes">
           <Shapes size={18} />
@@ -124,6 +130,9 @@ export function Toolbar() {
         )}
       </div>
 
+      <ToolButton onClick={() => openDialog('icons')} label="Add icon: search 76,000+ free icons" shortcut="K" testId="tool-icons">
+        <Smile size={18} />
+      </ToolButton>
       <ToolButton onClick={() => imageInput.current?.click()} label="Upload image — SVGs become editable shapes" shortcut="I" testId="tool-image">
         <ImagePlus size={18} />
       </ToolButton>

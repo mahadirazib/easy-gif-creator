@@ -93,6 +93,39 @@ test('chat applies the model’s JSON actions to the canvas as one undo step', a
   await expect(layerItem(page, 'Star')).toHaveCount(0);
 });
 
+test('the AI adds icons from the library, draws them on, and explains what it can not do', async ({ page }) => {
+  await mockModel(page, {
+    'bell icon': {
+      reply: 'Added a bell that draws itself.',
+      actions: [
+        { action: 'create_icon', icon: 'bell', color: 'red', at: 'center', name: 'Bell' },
+        { action: 'animate', target: 'Bell', effect: 'drawOn' },
+      ],
+    },
+    music: { reply: "I can't add sound; the editor only makes silent animations.", actions: [] },
+  });
+  await createDocument(page, 400, 300);
+  await page.getByTestId('ai-toggle').click();
+  await page.getByTestId('ai-input').fill('add a red bell icon in the center that draws itself');
+  await page.getByTestId('ai-input').press('Enter');
+  const reply = page.getByTestId('ai-msg-assistant').last();
+  await expect(reply).toHaveAttribute('data-source', 'model');
+  await expect(reply.getByTestId('ai-msg-log')).toContainText('Added the bell icon');
+  await expect(reply.getByTestId('ai-msg-log')).toContainText('Applied drawOn');
+  // The icon is a real shape layer (or a group of them) with its outline keyframed to draw on.
+  await page.getByTestId('ai-close-panel').click();
+  const first = page.getByTestId('layer-item').first();
+  await expect(first).toBeVisible();
+  await page.getByTestId('layer-item').last().click();
+  await expect(page.getByTestId('line-drawing')).toBeVisible();
+  await expect(page.getByTestId('prop-stroke')).toHaveValue('#ff0000');
+
+  await page.getByTestId('ai-open-panel').click();
+  await page.getByTestId('ai-input').fill('add background music');
+  await page.getByTestId('ai-input').press('Enter');
+  await expect(page.getByTestId('ai-msg-assistant').last()).toContainText("I can't add sound");
+});
+
 test('keyword fallback kicks in when the model returns no actions', async ({ page }) => {
   await mockModel(page, {});
   await createDocument(page, 400, 300);
@@ -101,6 +134,20 @@ test('keyword fallback kicks in when the model returns no actions', async ({ pag
   await page.getByTestId('ai-input').press('Enter');
   await expect(page.getByTestId('ai-msg-assistant').last()).toHaveAttribute('data-source', 'rules');
   await expect(layerItem(page, 'Circle 1')).toBeVisible();
+});
+
+test('adds quoted text and animates it, even with a typo and a model that draws a shape instead', async ({ page }) => {
+  await mockModel(page, { '70%': { reply: 'ok', actions: [{ action: 'create_shape', shape: 'rect', name: 'Off' }] } });
+  await createDocument(page, 400, 300);
+  await page.getByTestId('ai-toggle').click();
+  await page.getByTestId('ai-input').fill('add "70% Off" at the center and make it wigle');
+  await page.getByTestId('ai-input').press('Enter');
+  await expect(page.getByTestId('ai-msg-assistant').last()).toHaveAttribute('data-source', 'rules');
+  await expect(layerItem(page, '70% Off')).toBeVisible();
+  await expect(page.getByTestId('layer-item')).toHaveCount(1);
+  await page.getByTestId('ai-close-panel').click();
+  await layerItem(page, '70% Off').click();
+  await expect(page.getByTestId('preset-wiggle')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('motion path: raw vs smooth, smoothness slider, simplify, drag a point', async ({ page }) => {

@@ -242,8 +242,15 @@ export const useAi = create<AiState>((set, get) => {
       }
       if (!get().enabled) return;
       // The document may have changed while the model was thinking: apply to the latest.
-      const latest = useEditor.getState();
-      const result = pipeline.applyModelOutput(raw, request, latest.doc, latest.selectedIds);
+      let latest = useEditor.getState();
+      let result = await pipeline.applyModelOutput(raw, request, latest.doc, latest.selectedIds);
+      if (!get().enabled) return;
+      if (useEditor.getState().doc !== latest.doc) {
+        // Edited while icons were loading: apply again to the newest document (icons are cached now).
+        latest = useEditor.getState();
+        result = await pipeline.applyModelOutput(raw, request, latest.doc, latest.selectedIds);
+        if (!get().enabled) return;
+      }
       const source = result.source;
       const changed = result.log.length > 0;
       if (changed) latest.commitDoc(result.doc, result.touched.length ? result.touched : latest.selectedIds);
@@ -254,7 +261,8 @@ export const useAi = create<AiState>((set, get) => {
             ? changed
               ? 'Done (the model’s answer wasn’t usable, so I used the built-in keyword parser).'
               : "I couldn't apply that."
-            : "I didn't understand that. Try naming a shape, a colour, a layer and an effect, e.g. “add a red star at the top and make it spin”.";
+            : // The model may have declined on purpose ("I can't add sound"): show its reason.
+              (result.declined && result.reply) || "I didn't understand that. Try naming a shape, a colour, a layer and an effect, e.g. “add a red star at the top and make it spin”.";
       push({
         role: 'assistant',
         text: reply,
