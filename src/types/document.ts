@@ -141,6 +141,11 @@ export interface BaseLayer {
    */
   maskId: string | null;
   maskMode: MaskMode;
+  /**
+   * 0..1. When X and Y are both keyframed: 0 = raw path (each axis straight
+   * between keyframes), 1 = smooth curve through the keyframe positions.
+   */
+  motionSmoothing: number;
   /** The group (GifDocument.groups) this layer belongs to. Group members are contiguous in z-order. */
   groupId: string | null;
 }

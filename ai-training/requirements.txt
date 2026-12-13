@@ -1,0 +1,12 @@
+# Python 3.10–3.12 recommended (PyTorch wheels). GPU strongly recommended for training.
+torch>=2.3
+transformers>=4.45
+peft>=0.12
+datasets>=2.20
+accelerate>=0.33
+# ONNX export + quantisation
+optimum[exporters]>=1.22
+onnx>=1.16
+onnxruntime>=1.19
+onnxconverter-common>=1.14
+# Optional, faster LoRA on NVIDIA GPUs: pip install unsloth

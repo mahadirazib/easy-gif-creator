@@ -30,7 +30,8 @@
 | `src/types` | Persisted data model, types only | nothing |
 | `src/engine` | Pure logic: geometry, rendering, animation, keyframes, groups, SVG path maths | `types`. Canvas only through the ctx it receives (plus a lazily created hit-test / measure canvas) |
 | `src/lib` | Browser IO and encoders: files, project JSON, SVG import, GIF builder, video export, ISO-BMFF muxer | `types`, `engine` |
-| `src/workers` | Web Worker entry points (GIF encoding) | `lib` |
+| `src/workers` | Web Worker entry points: GIF encoding, and the AI model (`ai.worker.ts`, the only importer of Transformers.js) | `lib`, `ai/protocol` |
+| `src/ai` | AI assistant: action schema (zod), prompt, canvas context, JSON repair, executor, keyword fallback, worker lifecycle (`aiStore`) | `types`, `engine`, `lib`, `store` (only `aiStore` touches the store) |
 | `src/store` | Zustand store + async actions | `types`, `engine`, `lib` |
 | `src/hooks` | Global keyboard shortcuts, playback clock | `store`, `engine` |
 | `src/components` | React UI | everything above |
@@ -68,6 +69,19 @@ See [EXPORT.md](EXPORT.md).
 
 ### Import: `store/actions.ts`, `lib/svgImport.ts`
 Image files become image layers. SVG files go through `svgToLayers` first and become path / text layers grouped under the file name. The fallback is a plain image. Project JSON goes through `parseProject` → `normalizeDocument`.
+
+### AI assistant: `src/ai/*`, `workers/ai.worker.ts`, `components/AiPanel.tsx`
+Off by default. **While off, nothing AI-related loads**: there's no worker, no model and no Transformers.js, and zod plus the pipeline live in a lazy `pipeline` chunk. Turning it on spawns `ai.worker.ts`. That worker loads the model (WebGPU, falling back to WASM) and reports download progress. Turning it off calls `worker.terminate()`, which frees the whole heap.
+
+A request goes through these steps:
+1. `context.ts` builds the canvas summary, one line per layer, with geometry tags for SVG parts such as `round`, `bottom` and `wheel`.
+2. `prompt.ts` adds the system prompt and few-shot examples.
+3. The worker generates text.
+4. `parse.ts` extracts and repairs the JSON and validates each action with zod. Bad actions are dropped one at a time.
+5. `rules.ts` is the keyword fallback, used only if the model returned no usable action.
+6. `execute.ts` applies the actions as a pure function, doc in and doc out, and `commitDoc` stores the result as one undo step.
+
+E2E tests replace the model with `window.__aiMock`. `ai-training/` is the optional LoRA pipeline; it is not part of the build.
 
 ## Invariants (tests rely on these)
 

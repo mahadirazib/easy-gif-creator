@@ -1,0 +1,71 @@
+# ai-training: optional LoRA fine-tuning for the AI assistant
+
+The app works without this folder. The default model (SmolLM2-360M-Instruct) gets few-shot examples, and its output goes through JSON repair, schema validation and a keyword fallback. A fine-tuned model is optional. It's for higher accuracy, or for dropping the few-shot examples so replies come back faster.
+
+This folder is not part of the React build: nothing in `src/` imports it, and `tsc` / Vite don't include it.
+
+```
+ai-training/
+  generate_dataset.mjs   Synthetic dataset → data/train.jsonl, data/val.jsonl (chat format)
+  src/generate.ts        The templates; uses the app's own schema, prompt, context and executor
+  train_lora.py          LoRA fine-tune (PEFT, or Unsloth with --unsloth), then merges the adapter
+  export_onnx.py         Merged model → ONNX + q8 / q4 / q4f16 in the layout Transformers.js loads
+  requirements.txt       Python deps for training and export
+```
+
+## 1. Generate data (Node, no extra deps)
+
+```bash
+node ai-training/generate_dataset.mjs --count 6000 --seed 42
+```
+
+Every example is:
+
+- a random canvas: sizes, shapes, text, and sometimes an imported "SVG" group with round parts tagged as wheels;
+- a natural-language request;
+- the exact target JSON.
+
+The script runs each target through the app's `parsePlan` + `executePlan` and drops anything that wouldn't apply cleanly, so the data can't drift from the real schema. To teach new phrasing, add templates in `src/generate.ts`.
+
+## 2. Fine-tune (Python, GPU recommended)
+
+```bash
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r ai-training/requirements.txt
+python ai-training/train_lora.py --base HuggingFaceTB/SmolLM2-360M-Instruct --data ai-training/data --out ai-training/out/smollm2-motion
+```
+
+- Loss is computed on the assistant answer only.
+- At the end the script prints the valid-JSON and exact-match rates on validation examples.
+- It writes `out/.../adapter` (the LoRA) and `out/.../merged` (base + LoRA).
+- Takes about 15–30 min on one consumer GPU.
+- `--base onnx-community/Qwen2.5-0.5B-Instruct` also works. Use the original `Qwen/Qwen2.5-0.5B-Instruct` weights for training.
+
+## 3. Export for the browser
+
+```bash
+python ai-training/export_onnx.py --model ai-training/out/smollm2-motion/merged --dest public/models/easy-motion-lora
+```
+
+Produces `onnx/model_quantized.onnx` (WASM), `model_q4.onnx` and `model_q4f16.onnx` (WebGPU), plus the tokenizer and config.
+
+## 4. Use it in the app
+
+Choose one:
+
+- **Self-hosted:** keep the folder in `public/models/easy-motion-lora/`. It is served as `/models/easy-motion-lora/`. In the AI panel (with AI off), choose **Model → Custom**, enter `/models/easy-motion-lora` and click **Use**.
+- **Hugging Face:** upload the folder to a model repo and enter its id (`you/easy-motion-lora`) as the custom model.
+
+Custom models get one few-shot example instead of three; the setting is `customModelInfo` in `src/ai/models.ts`. A fine-tuned model doesn't need more, so prompts are shorter and replies faster. The choice is stored in localStorage (`easy-motion-creator:ai-model`).
+
+## Hooks in the app
+
+| What | Where |
+| --- | --- |
+| Action schema (what the model may output) | `src/ai/schema.ts` |
+| System prompt + few-shots (identical in training) | `src/ai/prompt.ts` |
+| Canvas → text context (identical in training) | `src/ai/context.ts` |
+| Model list, dtypes, few-shot count | `src/ai/models.ts` |
+| Worker (Transformers.js, WebGPU → WASM fallback) | `src/workers/ai.worker.ts` |
+
+If you change the schema or the prompt, regenerate the data and retrain: the tuned model learns the exact format.

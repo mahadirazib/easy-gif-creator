@@ -12,6 +12,27 @@
 - The store auto-keys: once a property has a track, editing it writes or updates the keyframe at the playhead.
 - UI: the ◇ toggles next to fields (`KeyframeControls.tsx`), the expandable timeline rows (`Timeline.tsx`), and the keyframe editor section, which appears whenever a keyframe is selected.
 
+## Motion paths: `engine/motionPath.ts`
+- A layer has a motion path when **both X and Y are keyframed**. The path's points are the positions at each distinct X/Y key time.
+- `motionSmoothing` (0..1) blends the per-axis "raw" interpolation with a Catmull-Rom spline through the same points. Each segment keeps the timing and easing of its starting keyframe, including Hold. The spline's end points are mirrored, so the curve leaves the first point heading toward the second.
+- `resolveLayer` applies it after the per-track evaluation. The preview and every export therefore follow the same curve.
+- `simplifyMotionPath(layer, tolerancePx)` runs Ramer–Douglas–Peucker over the path points and rewrites X and Y keyed at the same times.
+- UI:
+  - The **Motion path** section in Properties: Raw path / Smooth curve, a Smoothness slider, Simplify with a tolerance, and "Animate Y too" when only one axis is keyed.
+  - The dashed path drawn on the Stage for the single selected layer, with draggable key dots. Dragging a dot moves the playhead to that key, writes X and Y there (`setPathPoint`), and counts as one undo step.
+
+## AI assistant: `src/ai/`
+- **Enable AI** sits in the header. The chat sidebar appears to the left of the layers sidebar.
+- The default model is SmolLM2-360M-Instruct. It uses q4f16 on WebGPU (about 270 MB) or q8 on WASM (about 365 MB), and the browser caches the files.
+- Custom fine-tuned models can be used: a Hugging Face repo id, or `/models/<name>` served from `public/models/`.
+- Actions: `create_shape`, `create_text`, `update`, `animate`, `move`, `keyframes`, `delete` and `canvas`.
+  - Positions are **centre points**, either a word (`center`, `top-left`, `offscreen-right`, …) or `{x, y}`. Times are absolute seconds.
+  - The executor converts these to top-left and layer-local times.
+- Targets are resolved in this order: exact name, then group name, then `selected` / `it`, then geometry tags (`car wheels` means the round parts at the bottom of group "car"), then a partial name match.
+  - Plural words act on every match.
+  - When several layers `move` together, they keep their offsets from each other.
+- A layer has only one preset. A second looping effect, such as "spin and pulse", becomes keyframes instead.
+
 ## Fades
 `fadeFactor(layer, t)` multiplies opacity linearly over `fadeIn` after the start and `fadeOut` before the end. It stacks with presets and keyframes.
 

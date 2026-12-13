@@ -49,3 +49,11 @@ prompt.md
 # Temporary files
 *.tmp
 .contact-tmp.mjs
+
+# AI training outputs (see ai-training/README.md)
+ai-training/data/
+ai-training/out/
+.venv/
+__pycache__/
+# Self-hosted model weights (large)
+public/models/

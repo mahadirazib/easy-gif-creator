@@ -203,6 +203,7 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
     maskId: typeof l.maskId === 'string' && l.maskId ? l.maskId : null,
     maskMode: oneOf(l.maskMode, ['inside', 'outside'] as const, 'inside'),
     groupId: typeof l.groupId === 'string' && l.groupId ? l.groupId : null,
+    motionSmoothing: clampNum(num(l.motionSmoothing, 0), 0, 1),
   };
   if (type === 'shape') {
     const pathData = typeof l.pathData === 'string' ? l.pathData : '';

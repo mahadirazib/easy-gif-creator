@@ -9,6 +9,8 @@ import { KeyframeSection, KeyToggle } from './KeyframeControls';
 import { GradientEditor } from './GradientEditor';
 import { resolveLayer } from '../engine/keyframes';
 import { selectionGroup } from '../engine/groups';
+import { hasMotionPath, pathKeyTimes, simplifyMotionPath } from '../engine/motionPath';
+import { useState } from 'react';
 import { Button, ColorField, Label, NumberField, Section, SelectField, SliderField, Toggle, cx } from './ui';
 
 export function PropertiesPanel() {
@@ -188,7 +190,8 @@ function LayerProperties({ raw }: { raw: Layer }) {
             </div>
             {isText && <p className="text-[11px] text-gray-500">Text boxes size automatically — change the font size or drag a corner to scale.</p>}
           </Section>
-          {layer.type === 'shape' && <ShapeProperties layer={layer} />}
+              <MotionPathProperties raw={raw} />
+      {layer.type === 'shape' && <ShapeProperties layer={layer} />}
           {layer.type === 'text' && <TextProperties layer={layer} />}
           {layer.type === 'image' && <ImageProperties layer={layer} />}
         </>
@@ -197,6 +200,83 @@ function LayerProperties({ raw }: { raw: Layer }) {
       {sections.timing && <TimingProperties layer={layer} />}
       {sections.animation && <AnimationProperties layer={layer} />}
     </>
+  );
+}
+
+/** Smoothness + simplification for X/Y keyframed movement. */
+function MotionPathProperties({ raw }: { raw: Layer }) {
+  const { updateLayer, addKeyframe, pushHistory } = useEditor.getState();
+  const [tolerance, setTolerance] = useState(4);
+  const hasX = (raw.keyframes.x?.length ?? 0) > 0;
+  const hasY = (raw.keyframes.y?.length ?? 0) > 0;
+  if (!hasX && !hasY) return null;
+  const path = hasMotionPath(raw);
+  const keyCount = pathKeyTimes(raw).length;
+  const simplified = path ? simplifyMotionPath(raw, tolerance) : null;
+  const pct = Math.round(raw.motionSmoothing * 100);
+  return (
+    <Section title="Motion path" testId="motion-path-properties">
+      {!path ? (
+        <div className="space-y-2">
+          <p className="text-[11px] text-gray-400">Only {hasX ? 'X' : 'Y'} is animated. Animate both X and Y to get a motion path you can smooth and edit on the canvas.</p>
+          <Button size="sm" className="w-full" data-testid="motion-animate-both" onClick={() => addKeyframe(raw.id, hasX ? 'y' : 'x')}>
+            Animate {hasX ? 'Y' : 'X'} too
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label="Path style">
+            {(
+              [
+                ['raw', 'Raw path', 0],
+                ['smooth', 'Smooth curve', 1],
+              ] as const
+            ).map(([id, label, value]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={id === 'raw' ? pct === 0 : pct > 0}
+                data-testid={`motion-${id}`}
+                className={cx('h-7 rounded border text-[11px]', (id === 'raw' ? pct === 0 : pct > 0) ? 'border-accent bg-accent/20 text-white' : 'border-edge bg-panel-2 text-gray-300 hover:bg-panel-3')}
+                onClick={() => updateLayer(raw.id, { motionSmoothing: value })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <SliderField
+            label="Smoothness"
+            value={raw.motionSmoothing}
+            min={0}
+            max={1}
+            step={0.05}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(motionSmoothing) => updateLayer(raw.id, { motionSmoothing }, `smooth:${raw.id}`)}
+            testId="motion-smoothing"
+          />
+          <div className="grid grid-cols-[1fr_auto] items-end gap-2">
+            <NumberField label="Simplify tolerance" suffix="px" value={tolerance} min={0} max={200} step={1} onChange={setTolerance} testId="motion-tolerance" />
+            <Button
+              size="sm"
+              disabled={!simplified}
+              data-testid="motion-simplify"
+              title="Remove position keyframes that barely change the path"
+              onClick={() => {
+                if (!simplified) return;
+                pushHistory();
+                updateLayer(raw.id, { keyframes: { ...raw.keyframes, x: simplified.x, y: simplified.y } }, false);
+              }}
+            >
+              Simplify {simplified ? `(${keyCount} → ${simplified.x.length})` : ''}
+            </Button>
+          </div>
+          <p className="text-[11px] text-gray-500" data-testid="motion-path-info">
+            {keyCount} path points. Drag the dots on the canvas to reshape the path. Smoothing keeps each keyframe's timing and easing.
+          </p>
+        </>
+      )}
+    </Section>
   );
 }
 

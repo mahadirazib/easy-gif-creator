@@ -16,12 +16,15 @@ import { useEditor } from './store/editorStore';
 import { usePlayback } from './hooks/usePlayback';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { cx } from './components/ui';
+import { AiPanel } from './components/AiPanel';
+import { useAi } from './ai/aiStore';
 
 export default function App() {
   const dialog = useEditor((s) => s.dialog);
   const sections = useEditor((s) => s.sections);
   // The properties area holds every section except Layers (plus the selected keyframe's editor).
   const hasKeyframe = useEditor((s) => s.selectedKeyframe !== null);
+  const aiPanel = useAi((s) => s.panelOpen);
   const showProps = sections.properties || sections.mask || sections.timing || sections.animation || hasKeyframe;
   usePlayback();
   useKeyboardShortcuts();
@@ -35,6 +38,7 @@ export default function App() {
           <AlignmentBar />
           <Stage />
         </main>
+        {aiPanel && <AiPanel />}
         <aside className="flex w-[300px] shrink-0 flex-col border-l border-edge bg-panel" data-testid="sidebar">
           <SectionToggles />
           {sections.layers && (

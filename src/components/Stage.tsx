@@ -26,6 +26,7 @@ import { cx } from './ui';
 import { groupKeepsRatio, modsFor, resizeRect, resizeScaled, scaleLayerToGroup, type ResizeHandle } from '../engine/transform';
 import { TextEditorOverlay } from './TextEditorOverlay';
 import { expandToGroups } from '../engine/groups';
+import { hasMotionPath, pathPoints, samplePath } from '../engine/motionPath';
 
 type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate';
 
@@ -53,6 +54,8 @@ type DragState =
   /** Scaling a multi-selection by its combined bounding box. `layers` are resolved at the playhead. */
   | { kind: 'groupResize'; start: Point; layers: Layer[]; bounds: Rect; handle: ResizeHandle; ratioByDefault: boolean; started: boolean }
   | { kind: 'marquee'; start: Point; additive: boolean; base: string[] }
+  /** Dragging a motion-path keyframe dot: `origin` is the layer's x / y at that key. */
+  | { kind: 'pathPoint'; start: Point; layerId: string; local: number; origin: Point; started: boolean }
   | { kind: 'draw'; start: Point };
 
 export function Stage() {
@@ -186,6 +189,21 @@ export function Stage() {
       dragRef.current = { kind: 'draw', start: p };
       setDrawRect({ x: p.x, y: p.y, width: 0, height: 0 });
       return;
+    }
+
+    const pathEl = target.closest('[data-path-time]');
+    if (pathEl && state.selectedIds.length === 1) {
+      const layer = state.doc.layers.find((l) => l.id === state.selectedIds[0]);
+      if (layer && !layer.locked) {
+        const local = Number(pathEl.getAttribute('data-path-time'));
+        const pt = pathPoints(layer).find((q) => Math.abs(q.time - local) < 1e-6);
+        if (pt) {
+          // Jump to that keyframe so the layer sits on the dot being dragged.
+          state.setTime(layer.startTime + local);
+          dragRef.current = { kind: 'pathPoint', start: p, layerId: layer.id, local, origin: { x: pt.x, y: pt.y }, started: false };
+          return;
+        }
+      }
     }
 
     const handleEl = target.closest('[data-handle]');
@@ -340,6 +358,15 @@ export function Stage() {
         state.updateLayer(drag.layer.id, { rotation: round2(normalizeAngle(rot)) }, false);
         break;
       }
+      case 'pathPoint': {
+        if (!drag.started) {
+          if (!moved) return;
+          drag.started = true;
+          state.pushHistory();
+        }
+        state.setPathPoint(drag.layerId, drag.local, drag.origin.x + p.x - drag.start.x, drag.origin.y + p.y - drag.start.y, false);
+        break;
+      }
       case 'marquee': {
         const r = normalizeRect(drag.start, p);
         setMarquee(r);
@@ -463,6 +490,16 @@ export function Stage() {
   // Multi-selection: one bounding box with handles scales everything together.
   const unlocked = selected.filter((l) => !l.locked);
   const groupBounds = selected.length > 1 && unlocked.length > 0 && !isPlaying ? unionRects(unlocked.map((l) => layerAABB(l))) : null;
+  // Motion path of the single selected layer (when X and Y are both keyframed).
+  const pathRaw = selected.length === 1 && !isPlaying ? doc.layers.find((l) => l.id === selectedIds[0]) : undefined;
+  const motion =
+    pathRaw && hasMotionPath(pathRaw)
+      ? {
+          layer: pathRaw,
+          samples: samplePath(pathRaw, pathRaw.endTime - pathRaw.startTime),
+          keys: pathPoints(pathRaw),
+        }
+      : null;
   const hoveredRaw = hoverId && !selectedIds.includes(hoverId) ? doc.layers.find((l) => l.id === hoverId) : null;
   const hovered = hoveredRaw ? layerBoxAt(hoveredRaw, currentTime) : null;
   const editingRaw = editingTextId ? doc.layers.find((l) => l.id === editingTextId && l.type === 'text') : undefined;
@@ -513,6 +550,7 @@ export function Stage() {
                 strokeDasharray={l.locked ? '4 3' : undefined}
               />
             ))}
+            {motion && <MotionPathOverlay {...motion} zoom={zoom} currentLocal={currentTime - motion.layer.startTime} />}
             {showHandles && single && <Handles layer={single} zoom={zoom} />}
             {groupBounds && <GroupHandles bounds={groupBounds} zoom={zoom} />}
             {guides.map((g, i) =>
@@ -572,6 +610,38 @@ export function Stage() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Dashed motion path through the layer centre, with draggable keyframe dots. */
+function MotionPathOverlay({ layer, samples, keys, zoom, currentLocal }: { layer: Layer; samples: { x: number; y: number }[]; keys: { time: number; x: number; y: number }[]; zoom: number; currentLocal: number }) {
+  const ox = layer.width / 2;
+  const oy = layer.height / 2;
+  const pts = samples.map((p) => `${(p.x + ox) * zoom},${(p.y + oy) * zoom}`).join(' ');
+  return (
+    <g data-testid="motion-path" data-smoothing={layer.motionSmoothing}>
+      <polyline points={pts} fill="none" stroke="#0f172a" strokeOpacity={0.5} strokeWidth={3} />
+      <polyline points={pts} fill="none" stroke="#38bdf8" strokeWidth={1.5} strokeDasharray="6 4" />
+      {keys.map((k) => {
+        const active = Math.abs(k.time - currentLocal) < 1e-3;
+        return (
+          <circle
+            key={k.time}
+            data-path-time={k.time}
+            data-testid="motion-path-key"
+            cx={(k.x + ox) * zoom}
+            cy={(k.y + oy) * zoom}
+            r={active ? 6 : 5}
+            fill={active ? '#38bdf8' : '#fff'}
+            stroke="#0284c7"
+            strokeWidth={1.5}
+            style={{ pointerEvents: 'all', cursor: 'move' }}
+          >
+            <title>{`Keyframe at ${(layer.startTime + k.time).toFixed(2)}s — drag to move`}</title>
+          </circle>
+        );
+      })}
+    </g>
   );
 }
 

@@ -83,6 +83,7 @@ function base(doc: GifDocument, name: string): Omit<Layer, 'type'> {
     maskId: null,
     maskMode: 'inside',
     groupId: null,
+    motionSmoothing: 0,
   };
 }
 

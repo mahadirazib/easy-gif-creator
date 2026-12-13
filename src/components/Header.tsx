@@ -3,6 +3,7 @@ import { Download, FilePlus2, FolderOpen, Keyboard, Maximize, Redo2, Save, Undo2
 import { useEditor } from '../store/editorStore';
 import { openProjectFile, saveProject } from '../store/actions';
 import { Button } from './ui';
+import { AiToggle } from './AiPanel';
 
 export function Header() {
   const doc = useEditor((s) => s.doc);
@@ -43,6 +44,9 @@ export function Header() {
           }}
         />
       </div>
+
+      <div className="mx-1 h-6 w-px bg-edge" />
+      <AiToggle />
 
       <div className="mx-1 h-6 w-px bg-edge" />
       <Button variant="ghost" size="icon" onClick={undo} disabled={!canUndo} aria-label="Undo" title="Undo (Ctrl+Z)" data-testid="btn-undo">

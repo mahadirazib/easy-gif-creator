@@ -1,6 +1,7 @@
 import { nanoid } from 'nanoid';
 import type { Keyframe, KeyframeEasing, KeyProp, Layer, LayerType } from '../types/document';
 import { applyEasing, EASING_LABELS } from './easing';
+import { hasMotionPath, motionPosition } from './motionPath';
 
 export interface KeyPropMeta {
   label: string;
@@ -114,6 +115,12 @@ export function resolveLayer<T extends Layer>(layer: T, t: number): T {
     if (!track || track.length === 0) continue;
     out ??= { ...layer };
     (out as unknown as Record<string, number | string>)[prop] = evaluateTrack(track, t - layer.startTime);
+  }
+  // A smoothed motion path replaces the per-axis X / Y interpolation.
+  if (out && layer.motionSmoothing > 0 && hasMotionPath(layer)) {
+    const p = motionPosition(layer, t - layer.startTime);
+    out.x = p.x;
+    out.y = p.y;
   }
   return out ?? layer;
 }

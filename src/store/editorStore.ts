@@ -138,6 +138,10 @@ export interface EditorState {
   /** Stops animating a property: removes its keyframes and keeps the value at the playhead. */
   clearTrack: (layerId: string, prop: KeyProp) => void;
   selectKeyframe: (ref: KeyframeRef | null) => void;
+  /** Moves (or adds) the motion-path point at layer-local `local`: writes X and Y keyframes there. */
+  setPathPoint: (layerId: string, local: number, x: number, y: number, historyKey?: string | false) => void;
+  /** Replaces the document in one undo step (used by the AI assistant) and selects `select`. */
+  commitDoc: (doc: GifDocument, select?: string[]) => void;
 
   // selection & tools
   select: (ids: string[]) => void;
@@ -557,6 +561,23 @@ export const useEditor = create<EditorState>()((set, get) => {
       set((s) => ({ selectedKeyframe: s.selectedKeyframe?.layerId === layerId && s.selectedKeyframe.prop === prop ? null : s.selectedKeyframe }));
     },
     selectKeyframe: (ref) => set({ selectedKeyframe: ref }),
+    commitDoc: (next, select) => {
+      get().pushHistory();
+      const doc = normalizeGroups(next);
+      const ids = new Set(doc.layers.map((l) => l.id));
+      set((s) => ({ doc, dirty: true, selectedIds: (select ?? s.selectedIds).filter((id) => ids.has(id)), selectedKeyframe: null, currentTime: Math.min(s.currentTime, doc.duration) }));
+    },
+    setPathPoint: (layerId, local, x, y, historyKey) => {
+      mutate(
+        (d) =>
+          mapLayers(d, (l) =>
+            l.id === layerId
+              ? { ...l, keyframes: { ...l.keyframes, x: upsertKeyframe(l.keyframes.x, local, round2(x), d.fps), y: upsertKeyframe(l.keyframes.y, local, round2(y), d.fps) } }
+              : l,
+          ),
+        historyKey === undefined ? `path:${layerId}:${local}` : historyKey,
+      );
+    },
 
     // ---- selection & tools -----------------------------------------------------
     select: (ids) => set((s) => ({ selectedIds: ids, contextMenu: null, selectedKeyframe: s.selectedKeyframe && ids.includes(s.selectedKeyframe.layerId) ? s.selectedKeyframe : null })),
