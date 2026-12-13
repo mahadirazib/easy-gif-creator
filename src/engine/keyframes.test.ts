@@ -177,7 +177,7 @@ describe('project v2', () => {
 
   it('migrates v1 Fade In / Fade Out presets to layer fades', () => {
     const v1 = {
-      app: 'easy-gif-creator',
+      app: 'easy-motion-creator',
       version: 1,
       document: {
         width: 100,
@@ -197,7 +197,7 @@ describe('project v2', () => {
   it('drops invalid keyframes and keyframes for props the layer type cannot animate', () => {
     const doc = parseProject(
       JSON.stringify({
-        app: 'easy-gif-creator',
+        app: 'easy-motion-creator',
         version: 2,
         document: {
           width: 100,

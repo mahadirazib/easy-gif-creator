@@ -1,4 +1,4 @@
-import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, Repeat } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, Bold, Group, Italic, Repeat, Ungroup } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import type { AnimationPreset, ImageLayer, Layer, ShapeKind, ShapeLayer, TextLayer } from '../types/document';
 import { EASING_LABELS } from '../engine/easing';
@@ -8,18 +8,66 @@ import { FONT_FAMILIES, FPS_OPTIONS, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, M
 import { KeyframeSection, KeyToggle } from './KeyframeControls';
 import { GradientEditor } from './GradientEditor';
 import { resolveLayer } from '../engine/keyframes';
+import { selectionGroup } from '../engine/groups';
 import { Button, ColorField, Label, NumberField, Section, SelectField, SliderField, Toggle, cx } from './ui';
 
 export function PropertiesPanel() {
   const selectedIds = useEditor((s) => s.selectedIds);
   const layer = useEditor((s) => (s.selectedIds.length === 1 ? s.doc.layers.find((l) => l.id === s.selectedIds[0]) : undefined));
 
+  const sections = useEditor((s) => s.sections);
+  const hasKeyframe = useEditor((s) => s.selectedKeyframe !== null);
+  const layerSections = sections.properties || sections.mask || sections.timing || sections.animation;
+
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto" data-testid="properties-panel">
-      {selectedIds.length === 0 && <DocumentProperties />}
-      {selectedIds.length > 1 && <MultiProperties />}
-      {layer && <LayerProperties key={layer.id} raw={layer} />}
+      {selectedIds.length === 0 && (sections.properties ? <DocumentProperties /> : <HiddenHint text="Select a layer to see its Mask, Timing and Animation settings." />)}
+      {selectedIds.length > 1 && (sections.properties || sections.animation ? <MultiProperties /> : <HiddenHint text="Turn on Properties or Animation above to edit the selected layers." />)}
+      {layer && (layerSections || hasKeyframe ? <LayerProperties key={layer.id} raw={layer} /> : null)}
     </div>
+  );
+}
+
+function HiddenHint({ text }: { text: string }) {
+  return (
+    <p className="px-4 py-6 text-center text-[12px] leading-relaxed text-gray-500" data-testid="properties-hidden-hint">
+      {text}
+    </p>
+  );
+}
+
+function GroupProperties() {
+  const doc = useEditor((s) => s.doc);
+  const selectedIds = useEditor((s) => s.selectedIds);
+  const { groupSelection, ungroupGroups, updateGroup } = useEditor.getState();
+  const group = selectionGroup(doc, selectedIds);
+  const touched = new Set(doc.layers.filter((l) => selectedIds.includes(l.id) && l.groupId).map((l) => l.groupId));
+  return (
+    <Section title={group ? 'Group' : 'Grouping'} testId="group-properties">
+      {group ? (
+        <>
+          <div>
+            <Label className="mb-0.5">Group name</Label>
+            <input className="field" value={group.name} data-testid="group-name-input" onChange={(e) => updateGroup(group.id, { name: e.target.value })} />
+          </div>
+          <Button size="sm" className="w-full" onClick={() => ungroupGroups([group.id])} data-testid="group-ungroup-btn" title="Ungroup (Ctrl+Shift+G)">
+            <Ungroup size={13} /> Ungroup
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button size="sm" className="w-full" onClick={groupSelection} data-testid="group-create-btn" title="Group (Ctrl+G)">
+            <Group size={13} /> Group selected layers
+          </Button>
+          {touched.size > 0 && (
+            <Button size="sm" variant="ghost" className="w-full" onClick={() => ungroupGroups([...touched] as string[])} data-testid="group-ungroup-btn">
+              <Ungroup size={13} /> Ungroup ({touched.size} group{touched.size > 1 ? 's' : ''})
+            </Button>
+          )}
+        </>
+      )}
+      <p className="text-[11px] text-gray-500">Grouped layers select, move, scale, hide and lock together. Double-click a layer on the canvas to pick it out of its group.</p>
+    </Section>
   );
 }
 
@@ -66,6 +114,7 @@ function MultiProperties() {
   const selectedIds = useEditor((s) => s.selectedIds);
   const selected = layers.filter((l) => selectedIds.includes(l.id));
   const { updateLayers, pushHistory } = useEditor.getState();
+  const sections = useEditor((s) => s.sections);
   const applyPreset = (preset: AnimationPreset) => {
     pushHistory();
     const patches: Record<string, Partial<Layer>> = {};
@@ -74,15 +123,18 @@ function MultiProperties() {
   };
   return (
     <>
-      <Section title={`${selected.length} layers selected`}>
+      {sections.properties && <GroupProperties />}
+      {sections.properties && <Section title={`${selected.length} layers selected`}>
         <p className="text-[12px] text-gray-400">Use the alignment bar above the canvas to align the selected layers to the largest one — e.g. centre text inside a circle.</p>
         <p className="text-[12px] text-gray-400">
           Drag the handles of the dashed box to scale them all together. Hold <kbd className="text-gray-200">Alt</kbd> to scale from the centre, <kbd className="text-gray-200">Shift</kbd> to keep proportions.
         </p>
-      </Section>
-      <Section title="Animation (all selected)">
-        <PresetGrid value={selected.every((l) => l.animation.preset === selected[0]?.animation.preset) ? selected[0]?.animation.preset : undefined} onChange={applyPreset} />
-      </Section>
+      </Section>}
+      {sections.animation && (
+        <Section title="Animation (all selected)">
+          <PresetGrid value={selected.every((l) => l.animation.preset === selected[0]?.animation.preset) ? selected[0]?.animation.preset : undefined} onChange={applyPreset} />
+        </Section>
+      )}
     </>
   );
 }
@@ -95,34 +147,55 @@ function LayerProperties({ raw }: { raw: Layer }) {
   const { updateLayer } = useEditor.getState();
   const set = (patch: Partial<Layer>) => updateLayer(layer.id, patch);
   const isText = layer.type === 'text';
+  const sections = useEditor((s) => s.sections);
+  const group = useEditor((s) => (raw.groupId ? s.doc.groups.find((g) => g.id === raw.groupId) : undefined));
 
   return (
     <>
       <KeyframeSection />
-      <Section title="Layer" testId="layer-properties">
-        <div>
-          <Label className="mb-0.5">Name</Label>
-          <input className="field" value={layer.name} data-testid="prop-name" onChange={(e) => set({ name: e.target.value })} />
-        </div>
-      </Section>
-      <Section title="Transform">
-        <div className="grid grid-cols-2 gap-2">
-          <NumberField label="X" value={layer.x} precision={1} onChange={(x) => set({ x })} testId="prop-x" labelExtra={<KeyToggle layerId={layer.id} prop="x" />} />
-          <NumberField label="Y" value={layer.y} precision={1} onChange={(y) => set({ y })} testId="prop-y" labelExtra={<KeyToggle layerId={layer.id} prop="y" />} />
-          <NumberField label="W" value={layer.width} min={1} max={10000} precision={1} disabled={isText} onChange={(width) => set(resizeAroundCenter(layer, width, layer.height))} testId="prop-w" />
-          <NumberField label="H" value={layer.height} min={1} max={10000} precision={1} disabled={isText} onChange={(height) => set(resizeAroundCenter(layer, layer.width, height))} testId="prop-h" />
-          <NumberField label="Rotation" suffix="°" value={layer.rotation} min={-3600} max={3600} precision={1} onChange={(rotation) => set({ rotation })} testId="prop-rotation" labelExtra={<KeyToggle layerId={layer.id} prop="rotation" />} />
-          <NumberField label="Opacity" suffix="%" value={Math.round(layer.opacity * 100)} min={0} max={100} onChange={(v) => set({ opacity: v / 100 })} testId="prop-opacity" labelExtra={<KeyToggle layerId={layer.id} prop="opacity" />} />
-          <NumberField label="Scale" suffix="%" value={Math.round(layer.scale * 1000) / 10} min={0} max={1000} step={5} precision={1} onChange={(v) => set({ scale: v / 100 })} testId="prop-scale" labelExtra={<KeyToggle layerId={layer.id} prop="scale" />} />
-        </div>
-        {isText && <p className="text-[11px] text-gray-500">Text boxes size automatically — change the font size or drag a corner to scale.</p>}
-      </Section>
-      {layer.type === 'shape' && <ShapeProperties layer={layer} />}
-      {layer.type === 'text' && <TextProperties layer={layer} />}
-      {layer.type === 'image' && <ImageProperties layer={layer} />}
-      <MaskProperties layer={layer} />
-      <TimingProperties layer={layer} />
-      <AnimationProperties layer={layer} />
+      {sections.properties && (
+        <>
+          <Section title="Layer" testId="layer-properties">
+            <div>
+              <Label className="mb-0.5">Name</Label>
+              <input className="field" value={layer.name} data-testid="prop-name" onChange={(e) => set({ name: e.target.value })} />
+            </div>
+            {group && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-gray-400" data-testid="layer-group-note">
+                <span className="truncate">
+                  In group <b className="text-gray-200">{group.name}</b>
+                </span>
+                <span className="flex shrink-0 gap-1">
+                  <Button size="sm" variant="ghost" onClick={() => useEditor.getState().selectGroup(group.id)} data-testid="select-group">
+                    Select group
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => useEditor.getState().placeLayers([layer.id], useEditor.getState().doc.layers.findIndex((l) => l.id === layer.id), null)} title="Take this layer out of the group" data-testid="leave-group">
+                    Remove
+                  </Button>
+                </span>
+              </div>
+            )}
+          </Section>
+          <Section title="Transform">
+            <div className="grid grid-cols-2 gap-2">
+              <NumberField label="X" value={layer.x} precision={1} onChange={(x) => set({ x })} testId="prop-x" labelExtra={<KeyToggle layerId={layer.id} prop="x" />} />
+              <NumberField label="Y" value={layer.y} precision={1} onChange={(y) => set({ y })} testId="prop-y" labelExtra={<KeyToggle layerId={layer.id} prop="y" />} />
+              <NumberField label="W" value={layer.width} min={1} max={10000} precision={1} disabled={isText} onChange={(width) => set(resizeAroundCenter(layer, width, layer.height))} testId="prop-w" />
+              <NumberField label="H" value={layer.height} min={1} max={10000} precision={1} disabled={isText} onChange={(height) => set(resizeAroundCenter(layer, layer.width, height))} testId="prop-h" />
+              <NumberField label="Rotation" suffix="°" value={layer.rotation} min={-3600} max={3600} precision={1} onChange={(rotation) => set({ rotation })} testId="prop-rotation" labelExtra={<KeyToggle layerId={layer.id} prop="rotation" />} />
+              <NumberField label="Opacity" suffix="%" value={Math.round(layer.opacity * 100)} min={0} max={100} onChange={(v) => set({ opacity: v / 100 })} testId="prop-opacity" labelExtra={<KeyToggle layerId={layer.id} prop="opacity" />} />
+              <NumberField label="Scale" suffix="%" value={Math.round(layer.scale * 1000) / 10} min={0} max={1000} step={5} precision={1} onChange={(v) => set({ scale: v / 100 })} testId="prop-scale" labelExtra={<KeyToggle layerId={layer.id} prop="scale" />} />
+            </div>
+            {isText && <p className="text-[11px] text-gray-500">Text boxes size automatically — change the font size or drag a corner to scale.</p>}
+          </Section>
+          {layer.type === 'shape' && <ShapeProperties layer={layer} />}
+          {layer.type === 'text' && <TextProperties layer={layer} />}
+          {layer.type === 'image' && <ImageProperties layer={layer} />}
+        </>
+      )}
+      {sections.mask && <MaskProperties layer={layer} />}
+      {sections.timing && <TimingProperties layer={layer} />}
+      {sections.animation && <AnimationProperties layer={layer} />}
     </>
   );
 }
@@ -139,7 +212,21 @@ function ShapeProperties({ layer }: { layer: ShapeLayer }) {
   const isLine = layer.shape === 'line';
   return (
     <Section title="Shape" testId="shape-properties">
-      <SelectField<ShapeKind> label="Shape" value={layer.shape} testId="prop-shape-kind" options={SHAPE_ORDER.map((k) => ({ value: k, label: SHAPE_LABELS[k] }))} onChange={(shape) => set({ shape })} />
+      <SelectField<ShapeKind>
+        label="Shape"
+        value={layer.shape}
+        testId="prop-shape-kind"
+        options={(layer.pathData ? [...SHAPE_ORDER, 'path' as const] : SHAPE_ORDER).map((k) => ({ value: k, label: SHAPE_LABELS[k] }))}
+        onChange={(shape) => set({ shape })}
+      />
+      {layer.shape === 'path' && (
+        <Toggle
+          label="Even-odd fill (cut holes where outlines overlap)"
+          checked={layer.fillRule === 'evenodd'}
+          onChange={(v) => set({ fillRule: v ? 'evenodd' : 'nonzero' })}
+          testId="prop-fill-rule"
+        />
+      )}
       {!isLine && (
         <div className="space-y-1.5 rounded border border-edge p-2">
           <div className="flex items-center justify-between">

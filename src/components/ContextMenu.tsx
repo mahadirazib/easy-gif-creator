@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Copy, Eye, Lock, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Copy, Eye, Group, Lock, Trash2, Ungroup, Unlock } from 'lucide-react';
+import { canRestack, selectionGroup } from '../engine/groups';
 import { useEditor } from '../store/editorStore';
 
 export function ContextMenu() {
   const menu = useEditor((s) => s.contextMenu);
   const layer = useEditor((s) => (s.contextMenu ? s.doc.layers.find((l) => l.id === s.contextMenu!.layerId) : undefined));
-  const index = useEditor((s) => (s.contextMenu ? s.doc.layers.findIndex((l) => l.id === s.contextMenu!.layerId) : -1));
-  const count = useEditor((s) => s.doc.layers.length);
+  const doc = useEditor((s) => s.doc);
+  const selectedIds = useEditor((s) => s.selectedIds);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: 0, y: 0 });
 
@@ -44,8 +45,12 @@ export function ContextMenu() {
     fn();
     s.closeContextMenu();
   };
-  const isTop = index === count - 1;
-  const isBottom = index === 0;
+  const isTop = !canRestack(doc, layer.id, 'forward', selectedIds);
+  const isBottom = !canRestack(doc, layer.id, 'backward', selectedIds);
+  const group = selectionGroup(doc, selectedIds);
+  const layerGroup = layer.groupId ? doc.groups.find((g) => g.id === layer.groupId) : undefined;
+  const groupedIds = [...new Set(doc.layers.filter((l) => selectedIds.includes(l.id) && l.groupId).map((l) => l.groupId!))];
+  const multi = selectedIds.length > 1;
 
   return (
     <div
@@ -56,11 +61,15 @@ export function ContextMenu() {
       style={{ left: pos.x || menu.x, top: pos.y || menu.y }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="truncate px-3 pt-1 pb-1.5 text-[11px] text-gray-500">{layer.name}</div>
+      <div className="truncate px-3 pt-1 pb-1.5 text-[11px] text-gray-500">{layer.name}
+        {layerGroup && <span className="text-gray-600"> · in “{layerGroup.name}”</span>}</div>
       <Item icon={<ArrowUpToLine size={14} />} label="Bring to Front" shortcut="Ctrl+Shift+]" disabled={isTop} onClick={run(() => s.bringToFront(layer.id))} />
       <Item icon={<ArrowUp size={14} />} label="Bring Forward" shortcut="Ctrl+]" disabled={isTop} onClick={run(() => s.bringForward(layer.id))} />
       <Item icon={<ArrowDown size={14} />} label="Send Backward" shortcut="Ctrl+[" disabled={isBottom} onClick={run(() => s.sendBackward(layer.id))} />
       <Item icon={<ArrowDownToLine size={14} />} label="Send to Back" shortcut="Ctrl+Shift+[" disabled={isBottom} onClick={run(() => s.sendToBack(layer.id))} />
+      <div className="my-1 h-px bg-edge" />
+      {!group && <Item icon={<Group size={14} />} label={multi ? 'Group Selection' : 'Group Layer'} shortcut="Ctrl+G" onClick={run(() => s.groupSelection())} testId="ctx-group" />}
+      {groupedIds.length > 0 && <Item icon={<Ungroup size={14} />} label="Ungroup" shortcut="Ctrl+Shift+G" onClick={run(() => s.ungroupGroups(groupedIds))} testId="ctx-ungroup" />}
       <div className="my-1 h-px bg-edge" />
       <Item icon={<Copy size={14} />} label="Duplicate Layer" shortcut="Ctrl+D" onClick={run(() => s.duplicateLayers([layer.id]))} />
       <Item
@@ -75,11 +84,12 @@ export function ContextMenu() {
   );
 }
 
-function Item({ icon, label, shortcut, onClick, disabled, danger }: { icon: ReactNode; label: string; shortcut?: string; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+function Item({ icon, label, shortcut, onClick, disabled, danger, testId }: { icon: ReactNode; label: string; shortcut?: string; onClick: () => void; disabled?: boolean; danger?: boolean; testId?: string }) {
   return (
     <button
       type="button"
       role="menuitem"
+      data-testid={testId}
       disabled={disabled}
       onClick={onClick}
       className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[12px] hover:bg-accent/25 disabled:pointer-events-none disabled:opacity-35 ${danger ? 'text-red-300' : 'text-gray-200'}`}

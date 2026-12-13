@@ -200,7 +200,7 @@ function drawShape(ctx: Ctx, layer: ShapeLayer): void {
   traceShape(ctx as CanvasRenderingContext2D, layer, layer.width, layer.height, inset);
   if (layer.fillEnabled && !isLine) {
     ctx.fillStyle = fillStyleFor(ctx, layer, layer.fill, layer.width, layer.height);
-    ctx.fill();
+    ctx.fill(layer.shape === 'path' ? layer.fillRule : 'nonzero');
   }
   if (stroke && layer.strokeWidth > 0) {
     ctx.lineWidth = layer.strokeWidth;

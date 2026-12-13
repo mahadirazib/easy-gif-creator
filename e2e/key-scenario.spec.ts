@@ -140,7 +140,7 @@ test('key scenario: 75% OFF promo badge — build, animate, save, reload, restor
   const saved = await downloadFrom(page, () => page.getByTestId('btn-save').click());
   expect(saved.download.suggestedFilename()).toMatch(/\.json$/);
   const project = JSON.parse(saved.bytes.toString('utf8'));
-  expect(project.app).toBe('easy-gif-creator');
+  expect(project.app).toBe('easy-motion-creator');
   const d = project.document;
   expect([d.width, d.height]).toEqual([500, 500]);
   expect(d.background.type).toBe('image');

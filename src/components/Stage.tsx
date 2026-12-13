@@ -25,6 +25,7 @@ import type { Layer, TextLayer } from '../types/document';
 import { cx } from './ui';
 import { groupKeepsRatio, modsFor, resizeRect, resizeScaled, scaleLayerToGroup, type ResizeHandle } from '../engine/transform';
 import { TextEditorOverlay } from './TextEditorOverlay';
+import { expandToGroups } from '../engine/groups';
 
 type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate';
 
@@ -226,12 +227,15 @@ export function Stage() {
     if (hit) {
       let ids = state.selectedIds;
       if (e.shiftKey || e.ctrlKey || e.metaKey) {
-        state.toggleSelect(hit.id);
+        // Grouped layers toggle as a whole group.
+        if (hit.groupId) state.selectGroup(hit.groupId, true);
+        else state.toggleSelect(hit.id);
         ids = useEditor.getState().selectedIds;
         if (!ids.includes(hit.id)) return;
       } else if (!ids.includes(hit.id)) {
-        state.select([hit.id]);
-        ids = [hit.id];
+        // A click picks the whole group; double-click picks a single member.
+        ids = expandToGroups(state.doc, [hit.id]);
+        state.select(ids);
       }
       const moving = state.doc.layers.filter((l) => ids.includes(l.id) && !l.locked);
       if (moving.length === 0) return;
@@ -342,7 +346,7 @@ export function Stage() {
         const t = state.currentTime;
         const masks = maskLayerIds(state.doc);
         const hits = state.doc.layers.filter((l) => l.visible && !l.locked && !masks.has(l.id) && isLayerActive(l, t) && rectsIntersect(layerAABB(layerBoxAt(l, t)), r)).map((l) => l.id);
-        state.select([...new Set([...drag.base, ...hits])]);
+        state.select(expandToGroups(state.doc, [...new Set([...drag.base, ...hits])]));
         break;
       }
       case 'draw': {
@@ -406,6 +410,9 @@ export function Stage() {
     if (hit?.type === 'text') {
       useEditor.getState().select([hit.id]);
       useEditor.getState().setEditingText(hit.id);
+    } else if (hit?.groupId) {
+      // Step into the group: just this layer.
+      useEditor.getState().select([hit.id]);
     }
   };
 
@@ -418,7 +425,7 @@ export function Stage() {
       state.closeContextMenu();
       return;
     }
-    if (!state.selectedIds.includes(hit.id)) state.select([hit.id]);
+    if (!state.selectedIds.includes(hit.id)) state.select(expandToGroups(state.doc, [hit.id]));
     state.openContextMenu({ x: e.clientX, y: e.clientY, layerId: hit.id });
   };
 

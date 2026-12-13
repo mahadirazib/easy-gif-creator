@@ -44,6 +44,7 @@ export function createDocument(width = 500, height = 500, background: Background
     height,
     background,
     layers: [],
+    groups: [],
     duration: DEFAULT_DURATION,
     fps: DEFAULT_FPS,
     loop: true,
@@ -81,6 +82,7 @@ function base(doc: GifDocument, name: string): Omit<Layer, 'type'> {
     keyframes: {},
     maskId: null,
     maskMode: 'inside',
+    groupId: null,
   };
 }
 
@@ -100,6 +102,7 @@ const SHAPE_NAMES: Record<ShapeKind, string> = {
   ...SHAPE_LABELS,
   circle: 'Circle',
   roundRect: 'Rounded Rect',
+  path: 'Path',
 };
 
 export function createShapeLayer(doc: GifDocument, shape: ShapeKind, partial: Partial<ShapeLayer> = {}): ShapeLayer {
@@ -125,6 +128,8 @@ export function createShapeLayer(doc: GifDocument, shape: ShapeKind, partial: Pa
     cornerRadius: Math.round(size * 0.15),
     points: shape === 'polygon' ? 6 : 5,
     innerRatio: 0.45,
+    pathData: '',
+    fillRule: 'nonzero',
     ...partial,
   };
   return layer;

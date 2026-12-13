@@ -6,6 +6,8 @@ import { downloadBlob, isImageFile, isProjectFile, loadImageFile, readFileAsText
 import { parseProject, ProjectError, serializeProject } from '../lib/project';
 import type { Point } from '../engine/geometry';
 import type { ShapeKind } from '../types/document';
+import { isSvgFile, svgToLayers, SvgImportError } from '../lib/svgImport';
+import { MAX_IMAGE_BYTES } from '../lib/files';
 
 const store = () => useEditor.getState();
 
@@ -22,6 +24,7 @@ export async function addImageFiles(files: File[], at?: Point): Promise<void> {
   }
   for (const [i, file] of images.entries()) {
     try {
+      if (isSvgFile(file) && (await addSvgAsShapes(file, at, i))) continue;
       const img = await loadImageFile(file);
       await loadImage(img.src);
       const doc = store().doc;
@@ -37,6 +40,45 @@ export async function addImageFiles(files: File[], at?: Point): Promise<void> {
       store().toast(errorMessage(err), 'error');
     }
   }
+}
+
+/**
+ * Converts an SVG file into editable shape / text layers (grouped when there are
+ * several). Returns false when the file should be added as a plain image instead.
+ */
+export async function addSvgAsShapes(file: File, at?: Point, offsetIndex = 0): Promise<boolean> {
+  if (file.size > MAX_IMAGE_BYTES) return false;
+  const name = file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'SVG';
+  let result;
+  try {
+    result = svgToLayers(await readFileAsText(file), store().doc);
+  } catch (err) {
+    if (err instanceof SvgImportError) store().toast(`${err.message} Added “${name}” as an image instead.`, 'info');
+    return false;
+  }
+  const { layers, skipped } = result;
+  if (layers.length === 0) {
+    store().toast(`“${name}” has no shapes that can be edited — added it as an image instead.`, 'info');
+    return false;
+  }
+  if (at) {
+    // Centre the artwork on the drop point.
+    const x0 = Math.min(...layers.map((l) => l.x));
+    const y0 = Math.min(...layers.map((l) => l.y));
+    const x1 = Math.max(...layers.map((l) => l.x + l.width));
+    const y1 = Math.max(...layers.map((l) => l.y + l.height));
+    const dx = Math.round(at.x - (x0 + x1) / 2 + offsetIndex * 16);
+    const dy = Math.round(at.y - (y0 + y1) / 2 + offsetIndex * 16);
+    for (const l of layers) {
+      l.x += dx;
+      l.y += dy;
+    }
+  }
+  if (layers.length === 1) layers[0].name = name;
+  store().addLayers(layers, name);
+  const what = layers.length === 1 ? 'an editable shape' : `${layers.length} editable layers (grouped)`;
+  store().toast(`Imported “${name}” as ${what}.${skipped.length ? ` Skipped: ${skipped.join(', ')}.` : ''}`, 'success');
+  return true;
 }
 
 export async function setBackgroundImageFile(file: File): Promise<void> {
@@ -72,7 +114,7 @@ export function saveProject(): void {
   const { doc } = store();
   const json = serializeProject(doc);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-  downloadBlob(new Blob([json], { type: 'application/json' }), `gif-project-${doc.width}x${doc.height}-${stamp}.json`);
+  downloadBlob(new Blob([json], { type: 'application/json' }), `motion-project-${doc.width}x${doc.height}-${stamp}.json`);
   store().markSaved();
   store().toast('Project saved', 'success');
 }

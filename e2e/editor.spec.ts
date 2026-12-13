@@ -346,7 +346,7 @@ test('opening an invalid project shows an error and keeps the current document',
   const bad = join(testInfo.outputDir, 'bad.json');
   writeFileSync(bad, JSON.stringify({ hello: 'world' }));
   await page.getByTestId('input-open-project').setInputFiles(bad);
-  await expect(page.getByTestId('toast-error')).toContainText('not an Easy GIF Creator project');
+  await expect(page.getByTestId('toast-error')).toContainText('not an Easy Motion Creator project');
   await expect(page.getByTestId('layer-item')).toHaveCount(1);
 
   const broken = join(testInfo.outputDir, 'broken.json');

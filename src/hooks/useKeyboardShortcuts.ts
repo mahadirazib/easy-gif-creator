@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
 import { useEditor } from '../store/editorStore';
 import { saveProject } from '../store/actions';
-import { cloneLayer, remapMasks } from '../engine/factory';
-import type { Layer } from '../types/document';
+import { cloneLayer, newId, remapMasks } from '../engine/factory';
+import type { Layer, LayerGroup } from '../types/document';
+import { normalizeGroups } from '../engine/groups';
 
 type FocusKind = 'text' | 'control' | 'button' | 'none';
 
@@ -29,6 +30,8 @@ const CONTROL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
 const APP_LEVEL = new Set(['s', 'o', 'e']);
 
 let clipboard: Layer[] = [];
+/** Groups that were copied complete — they paste as new groups. */
+let clipboardGroups: LayerGroup[] = [];
 
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
@@ -186,12 +189,18 @@ function handleMod(e: KeyboardEvent, lower: string, key: string) {
       prevent();
       s.selectAll();
       return;
+    case 'g':
+      prevent();
+      if (e.shiftKey) s.ungroupSelection();
+      else s.groupSelection();
+      return;
     case 'c':
     case 'x': {
       const layers = s.doc.layers.filter((l) => s.selectedIds.includes(l.id));
       if (!layers.length) return;
       prevent();
       clipboard = structuredClone(layers);
+      clipboardGroups = s.doc.groups.filter((g) => s.doc.layers.filter((l) => l.groupId === g.id).every((l) => s.selectedIds.includes(l.id)) && layers.some((l) => l.groupId === g.id));
       if (lower === 'x') s.removeLayers(s.selectedIds);
       return;
     }
@@ -208,6 +217,12 @@ function handleMod(e: KeyboardEvent, lower: string, key: string) {
         doc = { ...doc, layers: [...doc.layers, copy] };
       }
       remapMasks(clipboard, copies); // copies are fresh objects already in doc.layers
+      // Whole copied groups paste as new groups; loose members paste ungrouped (on top).
+      const added = new Map(clipboardGroups.map((g) => [g.id, { id: newId(), name: g.name, collapsed: false }]));
+      clipboard.forEach((l, i) => {
+        copies[i].groupId = l.groupId ? (added.get(l.groupId)?.id ?? null) : null;
+      });
+      doc = normalizeGroups({ ...doc, groups: [...doc.groups, ...added.values()] });
       useEditor.setState({ doc, selectedIds: copies.map((c) => c.id), dirty: true });
       // Pasting again offsets further.
       clipboard = clipboard.map((l) => ({ ...l, x: l.x + 16, y: l.y + 16 }));

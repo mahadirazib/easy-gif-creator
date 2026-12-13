@@ -17,7 +17,7 @@ export function Header() {
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-edge bg-panel px-3" data-testid="header">
       <div className="mr-2 flex items-center gap-2">
         <div className="flex h-7 w-7 items-center justify-center rounded-md bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-[10px] font-black text-white">GIF</div>
-        <span className="text-[14px] font-semibold whitespace-nowrap text-white">Easy GIF Creator</span>
+        <span className="text-[14px] font-semibold whitespace-nowrap text-white">Easy Motion Creator</span>
       </div>
 
       <div className="flex items-center gap-1">
@@ -83,7 +83,7 @@ export function Header() {
         <Keyboard size={15} />
       </Button>
       <Button variant="primary" onClick={() => openDialog('export')} data-testid="btn-export">
-        <Download size={15} /> Export GIF
+        <Download size={15} /> Export
       </Button>
     </header>
   );

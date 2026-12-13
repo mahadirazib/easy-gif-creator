@@ -1,4 +1,5 @@
 import type { ShapeKind, ShapeLayer } from '../types/document';
+import { tracePathData } from './pathData';
 
 export const SHAPE_LABELS: Record<ShapeKind, string> = {
   rect: 'Rectangle',
@@ -10,8 +11,10 @@ export const SHAPE_LABELS: Record<ShapeKind, string> = {
   heart: 'Heart',
   arrow: 'Arrow',
   line: 'Line',
+  path: 'Custom path (SVG)',
 };
 
+/** Shapes offered by the toolbar ('path' only comes from SVG import). */
 export const SHAPE_ORDER: ShapeKind[] = ['rect', 'roundRect', 'circle', 'triangle', 'star', 'polygon', 'heart', 'arrow', 'line'];
 
 type PathTarget = Pick<CanvasRenderingContext2D, 'moveTo' | 'lineTo' | 'closePath' | 'ellipse' | 'arcTo' | 'bezierCurveTo' | 'rect'>;
@@ -20,7 +23,7 @@ type PathTarget = Pick<CanvasRenderingContext2D, 'moveTo' | 'lineTo' | 'closePat
  * Traces the shape path centred on the origin into a box of size w×h, inset by
  * `inset` so strokes stay inside the layer bounds.
  */
-export function traceShape(ctx: PathTarget, layer: Pick<ShapeLayer, 'shape' | 'cornerRadius' | 'points' | 'innerRatio'>, w: number, h: number, inset: number): void {
+export function traceShape(ctx: PathTarget, layer: Pick<ShapeLayer, 'shape' | 'cornerRadius' | 'points' | 'innerRatio'> & { pathData?: string }, w: number, h: number, inset: number): void {
   const hw = Math.max(0.5, w / 2 - inset);
   const hh = Math.max(0.5, h / 2 - inset);
   switch (layer.shape) {
@@ -97,6 +100,10 @@ export function traceShape(ctx: PathTarget, layer: Pick<ShapeLayer, 'shape' | 'c
     case 'line':
       ctx.moveTo(-w / 2, 0);
       ctx.lineTo(w / 2, 0);
+      break;
+    case 'path':
+      if (layer.pathData) tracePathData(ctx, layer.pathData, hw, hh);
+      else ctx.rect(-hw, -hh, hw * 2, hh * 2);
       break;
   }
 }

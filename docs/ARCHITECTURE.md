@@ -1,0 +1,80 @@
+# Architecture
+
+## Big picture
+
+```
+            ┌──────────────── React UI (src/components) ────────────────┐
+ user ───▶  │ Toolbar · Stage (canvas + SVG overlay) · LayersPanel ·    │
+            │ PropertiesPanel · Timeline · dialogs · SectionToggles      │
+            └───────────────┬───────────────────────────▲───────────────┘
+                 actions    │                           │ selectors (useEditor)
+            ┌───────────────▼───────────────────────────┴───────────────┐
+            │ Zustand store (src/store/editorStore.ts)                  │
+            │  doc: GifDocument  ·  selection  ·  history (snapshots)   │
+            │  playback time  ·  tool  ·  zoom  ·  dialogs  ·  sections │
+            └───────────────┬───────────────────────────────────────────┘
+                            │ doc + t
+            ┌───────────────▼───────────────┐      ┌─────────────────────────┐
+            │ engine/renderer renderFrame() │ ───▶ │ Stage <canvas> (preview)│
+            │  resolveLayer (keyframes)     │      └─────────────────────────┘
+            │  computeAnimationState        │      ┌─────────────────────────┐
+            │  masks · gradients · shapes   │ ───▶ │ lib/exportGif  → worker │ .gif
+            └───────────────────────────────┘      │ lib/exportVideo → muxer │ .mp4 / .mov
+                                                   └─────────────────────────┘
+```
+
+## Layers of the codebase
+
+| Folder | Role | May depend on |
+| --- | --- | --- |
+| `src/types` | Persisted data model, types only | nothing |
+| `src/engine` | Pure logic: geometry, rendering, animation, keyframes, groups, SVG path maths | `types`. Canvas only through the ctx it receives (plus a lazily created hit-test / measure canvas) |
+| `src/lib` | Browser IO and encoders: files, project JSON, SVG import, GIF builder, video export, ISO-BMFF muxer | `types`, `engine` |
+| `src/workers` | Web Worker entry points (GIF encoding) | `lib` |
+| `src/store` | Zustand store + async actions | `types`, `engine`, `lib` |
+| `src/hooks` | Global keyboard shortcuts, playback clock | `store`, `engine` |
+| `src/components` | React UI | everything above |
+
+Keep `engine` free of React and of the store. That's what makes it unit-testable and usable in workers.
+
+## Key modules
+
+### Rendering: `engine/renderer.ts`
+`renderFrame(ctx, doc, t, { scale, hiddenIds, ghostMaskIds })`:
+1. Clears, applies `scale` (output px per document px) and clips to the document rect.
+2. Draws the background (colour / image with cover · contain · stretch, or nothing when transparent).
+3. For each layer, bottom → top:
+   - Mask layers (referenced by another layer's `maskId`) are **skipped**. The editor can ghost them at 35% while they're selected.
+   - Layers outside `[startTime, endTime)` are skipped.
+   - A masked layer is drawn into scratch canvas A and its mask into scratch canvas B. They are combined with `destination-in` (show inside) or `destination-out` (cut out), and the result is composited.
+   - `drawAnimated`: `resolveLayer` (keyframes) → `computeAnimationState` (preset offsets / scale / rotation / opacity) → static `scale` → fades → `drawLayer`.
+4. `drawLayer` translates to the box centre, rotates, scales, then draws a shape (`traceShape` + gradient / solid fill + stroke), text (multi-line, letter spacing, outline, shadow, gradient) or an image.
+
+### State: `store/editorStore.ts`
+- A single store. `mutate(fn, historyKey)` pushes a history snapshot (unless `historyKey === false`), then replaces `doc`.
+- `patchLayer` sends edits to keyframed properties into keyframes at the playhead, and re-measures text boxes when text styling changes.
+- Grouping and z-order actions call pure functions from `engine/groups.ts`.
+- UI-only state (zoom, dialogs, toasts, `sections` visibility) lives in the same store but is not part of history. `sections` is saved to `localStorage` (`easy-motion-creator:sections`).
+
+### Canvas interaction: `components/Stage.tsx`
+- The `<canvas>` shows `renderFrame` at `zoom × devicePixelRatio`. An absolutely positioned `<svg>` draws the overlays: selection outlines, handles, the group box, snap guides, the marquee and the draw preview.
+- Pointer handling is a small state machine, `DragState`: `move`, `resize`, `rotate`, `groupResize`, `marquee`, `draw`. Pressing or releasing Shift/Alt mid-drag replays the last pointer position.
+- Hit-testing (`engine/hitTest.ts`) tests the real shape geometry with `isPointInPath` / `isPointInStroke`, honouring the even-odd rule for SVG paths.
+- Clicking a grouped layer selects the whole group (`expandToGroups`). Double-clicking selects just that member.
+- Resize maths is in `engine/transform.ts`: rotated frames, keep-ratio, from-centre and group scaling.
+
+### Export: `lib/exportGif.ts`, `lib/exportVideo.ts`, `lib/isoMuxer.ts`
+See [EXPORT.md](EXPORT.md).
+
+### Import: `store/actions.ts`, `lib/svgImport.ts`
+Image files become image layers. SVG files go through `svgToLayers` first and become path / text layers grouped under the file name. The fallback is a plain image. Project JSON goes through `parseProject` → `normalizeDocument`.
+
+## Invariants (tests rely on these)
+
+1. **Preview = export**: same renderer, same frame times (`frameTimes`, `snapToFrame`).
+2. **The document is JSON-serialisable** and is fully normalised by `lib/project.ts` on load. Unknown or invalid data is repaired, never thrown, except for missing dimensions or the wrong app.
+3. **History snapshots are whole documents.** Never mutate a `doc` that might already be in history.
+4. **Group members are contiguous** in `doc.layers`, there are no empty groups, and there's no `groupId` pointing at a missing group (`normalizeGroups`).
+5. **Mask references are valid**: never self, never dangling. Duplicating a layer together with its mask re-points the copy at the copied mask.
+6. **Keyframe times are relative to the layer start** and sorted. At most one keyframe per frame per property.
+7. **Layer `x, y, width, height` is the un-rotated box.** Rotation is around its centre. Static `scale` and animation scale also apply around the centre (`scaledBox`).

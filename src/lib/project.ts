@@ -12,6 +12,7 @@ import type {
   KeyframeTracks,
   KeyProp,
   Layer,
+  LayerGroup,
   LoopMode,
   ProjectFile,
   ShapeKind,
@@ -24,9 +25,12 @@ import { KEY_PROPS_BY_TYPE, KEY_PROP_META, newKeyframeId, sortTrack } from '../e
 import { SHAPE_LABELS } from '../engine/shapes';
 import { DEFAULT_DURATION, DEFAULT_FPS, FONT_FAMILIES, MAX_DOC_SIZE, MAX_DURATION, MIN_DOC_SIZE, MIN_DURATION, defaultGradient, newId } from '../engine/factory';
 import { MAX_STOPS, MIN_STOPS, sortStops } from '../engine/gradient';
+import { normalizeGroups } from '../engine/groups';
 
 export const PROJECT_VERSION = 2;
-export const PROJECT_APP = 'easy-gif-creator';
+export const PROJECT_APP = 'easy-motion-creator';
+/** Earlier names of the app: their project files still open. */
+export const LEGACY_PROJECT_APPS = ['easy-gif-creator'];
 
 export class ProjectError extends Error {}
 
@@ -49,8 +53,8 @@ export function parseProject(json: string): GifDocument {
     throw new ProjectError('This file is not valid JSON.');
   }
   if (!isObj(raw)) throw new ProjectError('Unrecognised project file.');
-  if (raw.app !== PROJECT_APP || !isObj(raw.document)) {
-    throw new ProjectError('This JSON file is not an Easy GIF Creator project.');
+  if ((raw.app !== PROJECT_APP && !LEGACY_PROJECT_APPS.includes(String(raw.app))) || !isObj(raw.document)) {
+    throw new ProjectError('This JSON file is not an Easy Motion Creator project.');
   }
   if (typeof raw.version === 'number' && raw.version > PROJECT_VERSION) {
     throw new ProjectError('This project was saved with a newer version of the app.');
@@ -77,15 +81,28 @@ export function normalizeDocument(d: Record<string, unknown>): GifDocument {
   for (const layer of layers) {
     if (layer.maskId && (layer.maskId === layer.id || !seen.has(layer.maskId))) layer.maskId = null;
   }
-  return {
+  return normalizeGroups({
     width: clampNum(width, MIN_DOC_SIZE, MAX_DOC_SIZE),
     height: clampNum(height, MIN_DOC_SIZE, MAX_DOC_SIZE),
     background: normalizeBackground(d.background),
     layers,
+    groups: normalizeGroupList(d.groups),
     duration,
     fps: clampNum(int(d.fps, DEFAULT_FPS), 1, 50),
     loop: bool(d.loop, true),
-  };
+  });
+}
+
+function normalizeGroupList(g: unknown): LayerGroup[] {
+  if (!Array.isArray(g)) return [];
+  const out: LayerGroup[] = [];
+  const ids = new Set<string>();
+  for (const raw of g) {
+    if (!isObj(raw) || typeof raw.id !== 'string' || !raw.id || ids.has(raw.id)) continue;
+    ids.add(raw.id);
+    out.push({ id: raw.id, name: str(raw.name, 'Group'), collapsed: bool(raw.collapsed, false) });
+  }
+  return out;
 }
 
 function normalizeBackground(b: unknown): Background {
@@ -185,12 +202,18 @@ function normalizeLayer(l: unknown, duration: number): Layer | null {
     keyframes: normalizeKeyframes(l.keyframes, type),
     maskId: typeof l.maskId === 'string' && l.maskId ? l.maskId : null,
     maskMode: oneOf(l.maskMode, ['inside', 'outside'] as const, 'inside'),
+    groupId: typeof l.groupId === 'string' && l.groupId ? l.groupId : null,
   };
   if (type === 'shape') {
+    const pathData = typeof l.pathData === 'string' ? l.pathData : '';
+    const kind = oneOf(l.shape, Object.keys(SHAPE_LABELS) as ShapeKind[], 'rect');
     const shape: ShapeLayer = {
       ...baseLayer,
       type: 'shape',
-      shape: oneOf(l.shape, Object.keys(SHAPE_LABELS) as ShapeKind[], 'rect'),
+      // A path without outline data can't be drawn: fall back to a rectangle.
+      shape: kind === 'path' && !pathData ? 'rect' : kind,
+      pathData,
+      fillRule: oneOf(l.fillRule, ['nonzero', 'evenodd'] as const, 'nonzero'),
       fill: str(l.fill, '#ef4444'),
       fillEnabled: bool(l.fillEnabled, true),
       ...normalizeGradient(l, '#f97316', '#db2777'),

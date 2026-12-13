@@ -14,7 +14,9 @@ export type ShapeKind =
   | 'polygon'
   | 'heart'
   | 'arrow'
-  | 'line';
+  | 'line'
+  /** Free-form outline, e.g. imported from an SVG file (see ShapeLayer.pathData). */
+  | 'path';
 
 export type AnimationPreset =
   | 'none'
@@ -139,6 +141,8 @@ export interface BaseLayer {
    */
   maskId: string | null;
   maskMode: MaskMode;
+  /** The group (GifDocument.groups) this layer belongs to. Group members are contiguous in z-order. */
+  groupId: string | null;
 }
 
 export interface ShapeLayer extends BaseLayer, GradientFill {
@@ -155,6 +159,14 @@ export interface ShapeLayer extends BaseLayer, GradientFill {
   points: number;
   /** Star inner radius ratio 0.1..0.95 */
   innerRatio: number;
+  /**
+   * Outline for shape 'path': absolute SVG path data (M/L/C/Z). It's scaled to
+   * fill the layer box, so any coordinate space works. Kept when switching to
+   * another shape so you can switch back.
+   */
+  pathData: string;
+  /** How overlapping sub-paths fill (holes in letters / icons usually need 'evenodd'). */
+  fillRule: 'nonzero' | 'evenodd';
 }
 
 export type TextAlign = 'left' | 'center' | 'right';
@@ -201,12 +213,22 @@ export interface Background {
   fit: BackgroundFit;
 }
 
+/** A named set of layers that select, move, scale, hide and lock together. */
+export interface LayerGroup {
+  id: string;
+  name: string;
+  /** Layers panel only: members are folded away. */
+  collapsed: boolean;
+}
+
 export interface GifDocument {
   width: number;
   height: number;
   background: Background;
   /** Bottom → top z-order. */
   layers: Layer[];
+  /** Layer groups (one level, no nesting). Membership lives on Layer.groupId. */
+  groups: LayerGroup[];
   /** Seconds. */
   duration: number;
   fps: number;
@@ -215,7 +237,8 @@ export interface GifDocument {
 }
 
 export interface ProjectFile {
-  app: 'easy-gif-creator';
+  /** 'easy-gif-creator' is the app's former name (older files). */
+  app: 'easy-motion-creator' | 'easy-gif-creator';
   version: number;
   savedAt: string;
   document: GifDocument;

@@ -6,6 +6,7 @@ import {
   Hexagon,
   ImagePlus,
   Minus,
+  PenTool,
   MousePointer2,
   RectangleHorizontal,
   Shapes,
@@ -32,6 +33,7 @@ export const SHAPE_ICONS: Record<ShapeKind, ReactNode> = {
   heart: <Heart size={16} />,
   arrow: <ArrowRight size={16} />,
   line: <Minus size={16} />,
+  path: <PenTool size={16} />,
 };
 
 function ToolButton({ active, onClick, label, shortcut, children, testId }: { active?: boolean; onClick: () => void; label: string; shortcut?: string; children: ReactNode; testId?: string }) {
@@ -122,7 +124,7 @@ export function Toolbar() {
         )}
       </div>
 
-      <ToolButton onClick={() => imageInput.current?.click()} label="Upload image" shortcut="I" testId="tool-image">
+      <ToolButton onClick={() => imageInput.current?.click()} label="Upload image — SVGs become editable shapes" shortcut="I" testId="tool-image">
         <ImagePlus size={18} />
       </ToolButton>
       <input

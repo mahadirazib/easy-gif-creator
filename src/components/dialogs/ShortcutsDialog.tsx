@@ -3,7 +3,7 @@ import { Modal } from '../ui';
 
 const SHORTCUTS: [string, string][] = [
   ['V / T / S', 'Select, Text, Shape (draw) tools'],
-  ['I', 'Upload image'],
+  ['I', 'Upload image (SVG files become editable shapes)'],
   ['B', 'Background settings'],
   ['Space', 'Play / Pause'],
   ['Home / End', 'Go to first / last frame'],
@@ -17,9 +17,11 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+] / Ctrl+[', 'Bring forward / Send backward'],
   ['Ctrl+Shift+] / [', 'Bring to front / Send to back'],
   ['Ctrl+A', 'Select all'],
+  ['Ctrl+G / Ctrl+Shift+G', 'Group selected layers / Ungroup'],
+  ['Double-click grouped layer', 'Select just that layer inside its group'],
   ['Esc', 'Leave a text field · deselect keyframe / layers'],
   ['Ctrl+S / Ctrl+O', 'Save / Open project'],
-  ['Ctrl+E', 'Export GIF'],
+  ['Ctrl+E', 'Export (GIF, MP4 or transparent MOV)'],
   ['Alt+N', 'New document'],
   ['Ctrl + / - / 0 / 1', 'Zoom in / out / fit / 100%'],
   ['Shift (drag)', 'Constrain move, keep aspect ratio, snap rotation 15°'],

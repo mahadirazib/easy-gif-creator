@@ -1,6 +1,6 @@
-# Easy GIF Creator
+# Easy Motion Creator
 
-A Photopea / Canva-style editor for **animated GIFs** that runs **100% in the browser**. Canvas editing, animation playback, project save/load and GIF encoding all happen client-side. There is no backend, and your images never leave your machine.
+A Photopea / Canva-style **motion graphics** editor (formerly *Easy GIF Creator*) that runs **100% in the browser**. It exports **GIF, MP4 and transparent MOV**. Canvas editing, animation playback, project save/load and all encoding happen client-side. There is no backend, and your images never leave your machine.
 
 ## Features
 
@@ -9,8 +9,11 @@ A Photopea / Canva-style editor for **animated GIFs** that runs **100% in the br
 - **Tools**: Select/Move/Transform, Text (click to place, type in place, double-click to edit), Shapes (rectangle, rounded rectangle, circle/ellipse, triangle, star, polygon, heart, arrow, line). Shapes can be clicked to add or dragged out. There's also Image upload and Background settings.
 - **Canvas**: move, resize (8 handles, Shift keeps the aspect ratio) and rotate (Shift snaps to 15°). It has multi-selection (Shift-click or marquee), **snap-to-centre and edge guides** (Alt turns them off) and path-accurate hit-testing, so you can click *through* the hole of an unfilled ring.
 - **Alignment bar**: left / centre / right / top / middle / bottom. With one layer selected, it aligns to the canvas. With several selected, it aligns to the **largest** one, so text centres inside a circle without moving the circle.
-- **Context menu** (canvas & layers panel): Bring to Front, Bring Forward, Send Backward, Send to Back, Duplicate, Lock, Hide, Delete.
+- **Context menu** (canvas & layers panel): Bring to Front, Bring Forward, Send Backward, Send to Back, Group / Ungroup, Duplicate, Lock, Hide, Delete.
 - **Layers panel**: z-ordered list with drag-to-reorder, up/down buttons, visibility, lock, rename (double-click), duplicate and delete.
+- **SVG import as editable shapes**: uploading or dropping an `.svg` turns every path, rect, circle, ellipse, line, polyline and polygon into a *Custom path* shape layer. Fills, strokes, opacity, linear / radial gradients, even-odd holes, transforms, `<use>`, `<style>` classes and `<text>` all carry over, and the pieces arrive grouped under the file's name. Embedded bitmaps, filters and clip paths are skipped (the toast says so). An SVG with nothing convertible, or with more than 400 shapes, is added as a plain image instead.
+- **Groups**: Ctrl+G groups the selection and Ctrl+Shift+G ungroups (also in the Layers panel header, the context menu and the Properties panel). A click on the canvas selects the whole group, so it moves, scales, hides and locks as one. Double-click picks a single member. In the Layers panel, groups fold, rename and reorder as a block, and you can drag a layer into or out of a group. Duplicating or copy-pasting a whole group makes a new group. Groups are one level deep.
+- **Panel toggles**: an icon bar above the Layers panel shows or hides each sidebar section: Layers, Properties, Mask, Timing & fades, Animation effect. Layers and Properties are on by default. The choice is remembered in the browser. The selected keyframe's editor always appears when you pick a keyframe.
 - **Properties**: X / Y / W / H, rotation and opacity.
   - Shapes: fill with a **No fill (transparent)** toggle, stroke colour and width, corner radius, points and sides.
   - Text: content, font, size, weight, italic, colour, alignment, line height, letter spacing, outline and shadow.
@@ -39,8 +42,16 @@ A Photopea / Canva-style editor for **animated GIFs** that runs **100% in the br
   - Keyframes stack with presets: positions and rotation add, while scale and opacity multiply.
 - **Timeline**: duration (0.5–15s) and FPS (5–30) settings, plus Play/Pause, Stop (back to frame 0), a Loop toggle and a scrubbable ruler. Per-layer bars can be dragged, and their edges trimmed, to set start and end times (snapped to frames).
 - **Save / Open project (`.json`)**: a self-contained file with images embedded as data URLs. Opening validates the file and fills in defaults for missing fields.
-- **Export GIF**: choose the frame rate, quality, loop (forever / once / N times), output size and file name. It shows a progress bar and has a cancel button. Encoding runs in a **Web Worker**, and transparent backgrounds export as real GIF transparency.
+- **Export** (header button or Ctrl+E) as **GIF**, **MP4** or **MOV (transparent)**. Every format shares the frame rate, size and file name settings, plus a progress bar and a cancel button.
+  - GIF: quality and loop (forever / once / N times). It's encoded in a Web Worker, and transparent backgrounds become real GIF transparency.
+  - MP4: H.264 through the browser's WebCodecs encoder, with a quality setting. Transparent areas are filled with a background colour you choose.
+  - MOV: QuickTime with the PNG codec. It's lossless and keeps full alpha, for After Effects, Premiere, Resolve and Final Cut.
+  - The MP4 and MOV files are written by a small built-in muxer, so there are no extra dependencies.
 - **Undo / redo** and keyboard shortcuts (press `?` in the app to see them). These include copy/cut/paste of layers, frame stepping (`,` `.` `←` `→`, with Shift for 10 frames, plus Home and End), and Space for play/pause even when a button or dropdown has focus. Esc leaves a text field.
+
+## Documentation for developers and AI agents
+
+Start with [AGENTS.md](AGENTS.md); `CLAUDE.md` imports it. Details are in `docs/`: [ARCHITECTURE](docs/ARCHITECTURE.md), [DOCUMENT_MODEL](docs/DOCUMENT_MODEL.md), [FEATURES](docs/FEATURES.md), [EXPORT](docs/EXPORT.md) and [DEVELOPMENT](docs/DEVELOPMENT.md), which includes recipes for adding shapes, presets, fields and export formats.
 
 ## Tech stack
 
@@ -63,6 +74,8 @@ src/
     keyframes.ts         Keyframe tracks: resolveLayer(layer, t), colour interpolation, fadeFactor
     transform.ts         Handle resizing (keep ratio / from centre) and group scaling
     gradient.ts          Gradient geometry (CSS-compatible angles), stop helpers, CSS previews
+    pathData.ts          SVG path parsing (arcs/quads → cubics), transforms, exact bounds, cached tracing
+    groups.ts            Layer groups: contiguity, group/ungroup, block-aware restacking, drop placement
     renderer.ts          renderFrame(ctx, doc, t) — shared by preview and export
     shapes.ts text.ts    Shape paths and text layout/measurement
     geometry.ts snapping.ts hitTest.ts   Transforms, snap guides, path-accurate picking
@@ -72,6 +85,9 @@ src/
     exportGif.ts         Render every frame → Web Worker encoder, progress, cancel
     gifInspect.ts        Tiny GIF89a parser used to verify exports
     project.ts           .json save/load with validation and normalisation
+    exportVideo.ts       MP4 (WebCodecs H.264) and transparent MOV (PNG codec) export
+    isoMuxer.ts          Dependency-free MP4 / QuickTime writer + reader used by tests
+    svgImport.ts         SVG file → shape / text layers (styles, gradients, transforms, fitting)
   workers/gif.worker.ts  Off-main-thread encoder
   store/editorStore.ts   Document, selection, history, playback and UI state
   components/            Header, Toolbar, Stage (canvas), panels, Timeline, dialogs
@@ -95,11 +111,13 @@ The first E2E run needs a browser: `npx playwright install chromium`.
 
 ## Tests
 
-- **Unit**: resize maths (Alt from the centre, Shift ratio, rotated and scaled layers, group scaling), gradient geometry and stop helpers, mask bookkeeping (delete / duplicate), gradient and mask project round-trip and repair, keyframe evaluation (numbers, colours, hold, easing), auto-keying in the store, track removal, v1→v2 project migration, animation maths for every preset, easing, geometry and resize anchoring, snapping, frame timing, GIF encoding (verified with the built-in GIF parser), project round-trip and validation, and store actions (z-order, alignment, undo/redo, duplicate, duration changes).
+- **Unit**: the MP4 / MOV muxer (box layout, sample tables, key frames, durations, alpha depth) and even sizing for MP4, SVG path parsing (relative / implicit / packed-flag syntax, arcs, quadratics, error recovery), exact curve bounds and transforms, SVG import (fitting, styles and classes, inheritance, opacity, gradients, `<use>`, text, skipped content, limits), colour parsing, group operations (contiguity, restacking rules, drop placement, copy remapping), group / path project round-trip, resize maths (Alt from the centre, Shift ratio, rotated and scaled layers, group scaling), gradient geometry and stop helpers, mask bookkeeping (delete / duplicate), gradient and mask project round-trip and repair, keyframe evaluation (numbers, colours, hold, easing), auto-keying in the store, track removal, v1→v2 project migration, animation maths for every preset, easing, geometry and resize anchoring, snapping, frame timing, GIF encoding (verified with the built-in GIF parser), project round-trip and validation, and store actions (z-order, alignment, undo/redo, duplicate, duration changes).
 - **E2E** (real app in headless Chromium, failing on any console error), covering:
   - The full key scenario: a 500×500 doc with a dropped product background, a filled circle and an outlined ring, and "75% OFF" text centred with the alignment tools. It goes on to Right-click → Bring to Front, Pulse and Blink effects, a trimmed timeline bar and Play/Pause/Stop. Then it saves to `.json`, **reloads**, opens the file and checks that the document and canvas pixels are identical. Finally it exports a GIF and parses the bytes to check it's GIF89a at 500×500 with 45 frames, a 3.00s total duration, infinite looping and distinct frames, and that the browser can decode it.
   - Drag & drop, upload, background dialog, move with snap guides, resize, rotate, undo/redo, nudge, shape drawing, marquee selection, layer panel operations, in-place text editing, timeline windows, transparent and scaled export, export cancellation, invalid project files and layout overlap checks.
   - Keyframes: colour and scale animation built from the timeline dropdown and the ◇ toggles, keyframe drag, Hold easing, Delete, and double-click to add. The saved JSON and the exported GIF frames are checked too. Blink stacked with fade in/out is checked through canvas pixels.
   - Scaling: Alt and Shift+Alt resize, Alt pressed mid-drag, and multi-selection scaling from the group box (corner, Alt, Shift+Alt, edge, undo, text + shape mix).
   - Gradients and masks: linear, angle, radial, stop add/remove/drag/undo, Reverse and a keyframed rotating gradient, all checked through canvas pixels, plus save and export. A red→blue text gradient. Masks covering Show inside and Cut out, the mask not being drawn, click-through, the selected-mask ghost, an animated (fading) mask in preview and in the GIF, and delete/undo.
+  - Video export: the format picker, then a transparent MOV parsed back and its first PNG frame decoded to check that alpha survives, then an MP4 parsed back (codec, even size, frame count, key frames, exact 3 s) and played in the browser.
+  - SVG import, groups and panel toggles: an SVG with a gradient, a transformed circle and an even-odd frame imports as a group and is checked through canvas pixels. A bitmap-only SVG falls back to an image. Grouping covers Ctrl+G, click-selects-group, moving, double-click into the group, hide, fold, rename, drag into a group, ungroup and undo, plus duplicate and copy/paste of a whole group. Section toggles cover the defaults, showing and hiding, and being remembered after a reload.
   - Shortcuts: Space with a focused button, shortcuts after a dropdown, sliders keeping their arrow keys, typing in fields, copy/cut/paste, and the frame, zoom, z-order and dialog keys.

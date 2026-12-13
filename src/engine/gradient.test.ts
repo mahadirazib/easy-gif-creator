@@ -114,7 +114,7 @@ describe('project: gradients & masks', () => {
 
   it('defaults old files to solid fills and no mask, and repairs bad data', () => {
     const raw = {
-      app: 'easy-gif-creator',
+      app: 'easy-motion-creator',
       version: 2,
       document: {
         width: 100,
