@@ -7,6 +7,8 @@
  */
 import { z } from 'zod';
 import type { AnimationPreset, ShapeKind } from '../types/document';
+import { phraseForms } from './text';
+import { ACTION_ALIASES, EFFECT_VOCAB, KEY_ALIASES, NOT_ICONS, PROPERTY_ALIASES, SHAPE_VOCAB, type WordEntry } from './vocabulary';
 
 export const SHAPES = ['rect', 'roundRect', 'circle', 'triangle', 'star', 'polygon', 'heart', 'arrow', 'line'] as const satisfies readonly ShapeKind[];
 
@@ -60,94 +62,19 @@ export type PositionWord = (typeof POSITION_WORDS)[number];
 export const KEY_PROPERTIES = ['x', 'y', 'scale', 'rotation', 'opacity', 'color', 'drawStart', 'drawEnd'] as const;
 export const EASINGS = ['linear', 'easeIn', 'easeOut', 'easeInOut', 'easeOutBack', 'easeOutBounce', 'hold'] as const;
 
-const SHAPE_SYNONYMS: Record<string, (typeof SHAPES)[number]> = {
-  square: 'rect',
-  rectangle: 'rect',
-  box: 'rect',
-  rect: 'rect',
-  roundrect: 'roundRect',
-  roundedrect: 'roundRect',
-  roundedrectangle: 'roundRect',
-  circle: 'circle',
-  ellipse: 'circle',
-  oval: 'circle',
-  dot: 'circle',
-  ball: 'circle',
-  triangle: 'triangle',
-  star: 'star',
-  polygon: 'polygon',
-  hexagon: 'polygon',
-  pentagon: 'polygon',
-  heart: 'heart',
-  arrow: 'arrow',
-  line: 'line',
-};
-
-const EFFECT_SYNONYMS: Record<string, Effect> = {
-  none: 'none',
-  stop: 'none',
-  pulse: 'pulse',
-  pulsate: 'pulse',
-  heartbeat: 'pulse',
-  bounce: 'bounce',
-  jump: 'bounce',
-  spin: 'spin',
-  rotate: 'spin',
-  rotation: 'spin',
-  turn: 'spin',
-  spinreverse: 'spinReverse',
-  spinccw: 'spinReverse',
-  counterclockwise: 'spinReverse',
-  blink: 'blink',
-  flash: 'blink',
-  flicker: 'blink',
-  scaleupfade: 'scaleUpFade',
-  scaledownfade: 'scaleDownFade',
-  slideinleft: 'slideInLeft',
-  slideleft: 'slideInLeft',
-  slideinright: 'slideInRight',
-  slideright: 'slideInRight',
-  slideintop: 'slideInTop',
-  slidetop: 'slideInTop',
-  slideinbottom: 'slideInBottom',
-  slidebottom: 'slideInBottom',
-  slidein: 'slideInLeft',
-  zoomin: 'zoomIn',
-  zoom: 'zoomIn',
-  grow: 'zoomIn',
-  zoomout: 'zoomOut',
-  shrink: 'zoomOut',
-  shake: 'shake',
-  vibrate: 'shake',
-  wiggle: 'wiggle',
-  wobble: 'wiggle',
-  swing: 'wiggle',
-  rock: 'wiggle',
-  sway: 'wiggle',
-  float: 'float',
-  hover: 'float',
-  fadein: 'fadeIn',
-  fade: 'fadeIn',
-  appear: 'fadeIn',
-  fadeout: 'fadeOut',
-  disappear: 'fadeOut',
-  drawon: 'drawOn',
-  draw: 'drawOn',
-  drawin: 'drawOn',
-  sketch: 'drawOn',
-  handwrite: 'drawOn',
-  writeon: 'drawOn',
-  linedraw: 'drawOn',
-  drawoff: 'drawOff',
-  erase: 'drawOff',
-  undraw: 'drawOff',
-  drawonoff: 'drawOnOff',
-  drawonandoff: 'drawOnOff',
-  trace: 'trace',
-  traceoutline: 'trace',
-};
-
 const squash = (v: unknown) => (typeof v === 'string' ? v.toLowerCase().replace(/[^a-z]/g, '') : v);
+
+/** Every name for each entry in vocabulary.ts (all word forms, squashed to letters): "Spinning" → spin, "fade-in" → fadeIn. */
+function synonyms<T extends string>(vocab: Record<T, WordEntry>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [value, e] of Object.entries(vocab) as [T, WordEntry][]) {
+    for (const p of [value, ...(e.say ?? []), ...(e.names ?? [])]) for (const f of phraseForms(p)) out[squash(f) as string] ??= value;
+  }
+  return out;
+}
+const SHAPE_SYNONYMS = synonyms(SHAPE_VOCAB);
+const EFFECT_SYNONYMS = synonyms(EFFECT_VOCAB);
+
 const lowerDash = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/^(middle|centre)$/, 'center') : v);
 const num = z.coerce.number().refine(Number.isFinite, 'must be a number');
 
@@ -156,7 +83,7 @@ export const EffectSchema = z.preprocess((v) => EFFECT_SYNONYMS[squash(v) as str
 export const PositionSchema = z.union([z.preprocess(lowerDash, z.enum(POSITION_WORDS)), z.object({ x: num, y: num })]);
 const SizeSchema = z.union([num.refine((n) => n > 0, 'size must be positive'), z.preprocess(lowerDash, z.enum(['small', 'medium', 'large']))]);
 const Target = z.string().trim().min(1);
-const Bool = z.preprocess((v) => (v === 'true' || v === 1 ? true : v === 'false' || v === 0 ? false : v), z.boolean());
+const Bool = z.preprocess((v) => (v === 'true' || v === 'yes' || v === 1 ? true : v === 'false' || v === 'no' || v === 0 ? false : v), z.boolean());
 const Color = z.string().trim().min(1);
 
 export const CreateShape = z.object({
@@ -166,6 +93,8 @@ export const CreateShape = z.object({
   color: Color.optional(),
   size: SizeSchema.optional(),
   at: PositionSchema.optional(),
+  /** Outline only: no fill, just the stroke ("no fill", "only strokes", "hollow"). */
+  outline: Bool.optional(),
 });
 export const CreateText = z.object({
   action: z.literal('create_text'),
@@ -187,6 +116,8 @@ export const Update = z.object({
   scale: num.optional(),
   text: z.string().optional(),
   name: z.string().optional(),
+  /** true = remove the fill and show the outline; false = filled again. */
+  outline: Bool.optional(),
 });
 export const Animate = z.object({
   action: z.literal('animate'),
@@ -208,24 +139,6 @@ export const Move = z.object({
   /** Curve through the points (motion-path smoothing). Default: on when `via` is given. */
   smooth: Bool.optional(),
 });
-const PROPERTY_ALIASES: Record<string, (typeof KEY_PROPERTIES)[number]> = {
-  x: 'x',
-  y: 'y',
-  scale: 'scale',
-  size: 'scale',
-  rotation: 'rotation',
-  rotate: 'rotation',
-  angle: 'rotation',
-  opacity: 'opacity',
-  alpha: 'opacity',
-  color: 'color',
-  colour: 'color',
-  fill: 'color',
-  draw: 'drawEnd',
-  drawend: 'drawEnd',
-  drawn: 'drawEnd',
-  drawstart: 'drawStart',
-};
 export const Keyframes = z.object({
   action: z.literal('keyframes'),
   target: Target,
@@ -242,6 +155,7 @@ export const CreateIcon = z.object({
   color: Color.optional(),
   size: SizeSchema.optional(),
   at: PositionSchema.optional(),
+  outline: Bool.optional(),
 });
 export const Delete = z.object({ action: z.literal('delete'), target: Target });
 export const Canvas = z.object({ action: z.literal('canvas'), duration: num.optional(), background: Color.optional() });
@@ -259,6 +173,35 @@ export interface AiPlan {
   actions: AiAction[];
 }
 
+const NO_FILL = /^(none|no|false|off|transparent|empty|hollow|outline|outlined|stroke|strokes|lines?|no ?fill|nofill|0)$/i;
+
+/** The many ways a model says "outline only": fill:"none", style:"outline", no_fill:true, fillEnabled:false… → outline. */
+function outlineKeys(o: Record<string, unknown>): void {
+  const yes = (v: unknown) => v === true || v === 'true' || v === 'yes' || v === 1;
+  if (o.outline === undefined) {
+    for (const k of ['no_fill', 'nofill', 'noFill', 'hollow', 'stroke_only', 'strokeOnly', 'outline_only', 'outlineOnly', 'outlined', 'line_art', 'lineArt']) {
+      if (yes(o[k])) o.outline = true;
+    }
+    for (const k of ['fill_enabled', 'fillEnabled', 'filled']) if (o[k] === false || o[k] === 'false') o.outline = true;
+    const style = typeof o.style === 'string' ? o.style : typeof o.mode === 'string' ? o.mode : undefined;
+    if (style && NO_FILL.test(style.trim())) o.outline = true;
+    else if (style && /^(fill|filled|solid)$/i.test(style.trim())) o.outline = false;
+    if ((o.fill === false || (typeof o.fill === 'string' && NO_FILL.test(o.fill.trim()))) && o.action !== 'keyframes') {
+      o.outline = true;
+      delete o.fill;
+    }
+  }
+  // A stroke / outline colour is the colour of an outline-only object.
+  for (const k of ['stroke', 'stroke_color', 'strokeColor', 'outline_color', 'outlineColor', 'line_color']) {
+    if (typeof o[k] === 'string' && o.color === undefined && !NO_FILL.test(o[k] as string)) o.color = o[k];
+  }
+  if (typeof o.outline === 'string' && !/^(true|false|yes|no)$/i.test(o.outline)) {
+    // "outline":"red" → an outline in that colour.
+    if (o.color === undefined) o.color = o.outline;
+    o.outline = true;
+  }
+}
+
 /** Common model mistakes fixed before validation (aliases for the action name and keys). */
 export function normalizeActionShape(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
@@ -266,51 +209,24 @@ export function normalizeActionShape(raw: unknown): unknown {
   if (typeof o.action !== 'string' && typeof o.type === 'string') o.action = o.type;
   if (typeof o.action === 'string') {
     const a = o.action.toLowerCase().replace(/[\s-]+/g, '_');
-    const aliases: Record<string, string> = {
-      create: o.text !== undefined && o.shape === undefined ? 'create_text' : 'create_shape',
-      add: o.text !== undefined && o.shape === undefined ? 'create_text' : 'create_shape',
-      add_shape: 'create_shape',
-      create_layer: o.text !== undefined && o.shape === undefined ? 'create_text' : 'create_shape',
-      add_text: 'create_text',
-      add_icon: 'create_icon',
-      icon: 'create_icon',
-      create_svg_icon: 'create_icon',
-      update_layer: 'update',
-      set: 'update',
-      add_keyframes: 'keyframes',
-      path: 'move',
-      motion_path: 'move',
-      move_along: 'move',
-      move_path: 'move',
-      animate_keyframes: 'keyframes',
-      keyframe: 'keyframes',
-      animation: 'animate',
-      remove: 'delete',
-      delete_layer: 'delete',
-      set_canvas: 'canvas',
-    };
+    const textish = o.text !== undefined && o.shape === undefined;
+    const aliases: Record<string, string> = { ...ACTION_ALIASES, create: textish ? 'create_text' : 'create_shape', add: textish ? 'create_text' : 'create_shape', create_layer: textish ? 'create_text' : 'create_shape' };
     o.action = aliases[a] ?? a;
   }
-  for (const [from, to] of [
-    ['layer', 'target'],
-    ['position', 'at'],
-    ['preset', 'effect'],
-    ['animation', 'effect'],
-    ['fill', 'color'],
-    ['keyframes', 'frames'],
-    ['prop', 'property'],
-    ['points', 'via'],
-    ['through', 'via'],
-    ['waypoints', 'via'],
-    ['curve', 'smooth'],
-    ['loop', 'repeat'],
-    ['times', 'repeat'],
-  ] as const) {
+  outlineKeys(o);
+  for (const [from, to] of KEY_ALIASES) {
     if (o[to] === undefined && o[from] !== undefined && !(from === 'animation' && o.action !== 'animate')) {
       o[to] = o[from];
       delete o[from];
     }
   }
+  // An object that isn't a built-in shape ("tree", "house") is an icon from the icon library.
+  if (o.action === 'create_shape' && o.icon === undefined && typeof o.shape === 'string' && !ShapeSchema.safeParse(o.shape).success && !NOT_ICONS.includes(o.shape.toLowerCase())) {
+    o.action = 'create_icon';
+    o.icon = o.shape;
+    delete o.shape;
+  }
+  if (o.action === 'create_shape' && o.shape === undefined && typeof o.icon === 'string') o.action = 'create_icon';
   if (o.repeat === true) o.repeat = 'loop';
   // {"action":"create_icon","name":"rocket"} without "icon": the name is the icon.
   if (o.action === 'create_icon' && o.icon === undefined && typeof (o.name ?? o.target ?? o.shape) === 'string') o.icon = o.name ?? o.target ?? o.shape;

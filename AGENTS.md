@@ -52,6 +52,7 @@ index.html                   SEO: title, meta / Open Graph tags, JSON-LD and cra
 src/workers/gif.worker.ts    Off-thread GIF encoding
 src/workers/ai.worker.ts     On-device LLM (Transformers.js), only alive while "Enable AI" is on
 src/ai/                      AI assistant: schema, prompt, context, JSON repair, executor, fallback, aiStore
+src/ai/vocabulary.ts         Every synonym / phrase the AI understands (effects, shapes, outline, typos): edit this to teach new wording
 ai-training/                 Optional LoRA fine-tuning kit (not part of the build)
 src/store/editorStore.ts     The single Zustand store (document, selection, history, playback, UI state)
 src/store/actions.ts         Async/IO actions (add images / SVGs, open / save project)

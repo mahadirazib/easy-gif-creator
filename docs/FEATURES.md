@@ -68,8 +68,17 @@
 - **Animation priority** (in the system prompt and the LoRA data): 1) a matching effect (preset, fade or line drawing); 2) only if none fits, `move` with `via` points or `keyframes` (with `repeat`); 3) if the editor can't do it (sound, 3D, filters…), say so in `reply` and leave it out. A reply with no actions is shown as the model's explanation.
 - **Icons**: `create_icon` names an icon ("rocket"). Before executing, the pipeline searches the icon library (`resolveIcons`) and hands the SVG to the pure executor, which imports it as shapes and groups them under the icon's name.
 - **Line drawing** effects `drawOn`, `drawOff`, `drawOnOff`, `trace` animate shape outlines (icon parts are staggered by 0.1 s). Keyframes can use `drawStart` / `drawEnd`; a filled shape gets an outline first.
+- **Word mapping** (`src/ai/vocabulary.ts`): the one place for wording. It holds:
+  - the phrases for each effect, shape and position
+  - the "outline only" phrases ("no fill", "only strokes", "hollow"…)
+  - create verbs, words that are never icons, typos, and action and key aliases.
+
+  The schema's synonym tables, the keyword rules, the typo fixer and the LoRA generator are all built from it. Adding a phrase there is enough: the first word's inflections (spins, spinning…) are generated automatically. Then add a test in `ai.test.ts`.
+- **Objects and outlines**:
+  - Anything to "draw / add" that isn't a built-in shape ("draw a tree") is looked up as an icon. A model's `create_shape` with `shape:"tree"` becomes `create_icon`.
+  - `outline: true` on `create_shape`, `create_icon` or `update` removes the fill and keeps a stroke. Models' `fill:"none"`, `style:"outline"`, `no_fill:true` and similar are mapped to it.
 - **Request clean-up** (`src/ai/text.ts`):
-  - Misspelt effect words are fixed before the model or the rules see them ("wigle" becomes "wiggle"). A word is only fixed when it is one typo away from an effect word and isn't a real word on the `REAL_WORDS` stoplist.
+  - Misspelt words are fixed before the model or the rules see them ("wigle" becomes "wiggle", "stokes" becomes "strokes"). There are two lists in `vocabulary.ts`: `TYPOS` holds exact misspellings, and `TYPO_TARGETS` holds words that are fixed when a word is one letter away from them. `NOT_TYPOS` lists real words that are never changed.
   - Quoted text ("…", “…” or '…') is masked while the request is parsed, so its words never count as effects, colours or clause breaks.
 - **Text**:
   - Quoted text in an add request becomes a `create_text`, named after the text. `size` takes a word (`small`, `medium`, `large` = 6, 10 or 16% of the shorter canvas side) or px.

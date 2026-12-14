@@ -4,6 +4,7 @@
  * colours or clause breaks, and misspelt effect words ("wigle") are fixed
  * before the model or the rules see them.
  */
+import { NOT_TYPOS, TYPOS, TYPO_TARGETS } from './vocabulary';
 
 /** Matches "double", “curly” and 'single' quoted text (single quotes only at word edges, so "it's" is safe). */
 const QUOTED = /["“”]([^"“”]+)["“”]|(^|[\s(])['‘]([^'‘’]+)['’](?=$|[\s.,!?;:)])/g;
@@ -27,23 +28,8 @@ export function unmask(text: string, quotes: readonly string[]): string {
   return text.replace(/"#q(\d+)"/g, (m, i: string) => (quotes[Number(i)] !== undefined ? `"${quotes[Number(i)]}"` : m));
 }
 
-/** Words the effect names are compared against: base forms and common inflections. */
-const EFFECT_VOCAB = [
-  'wiggle', 'wiggles', 'wiggling', 'wobble', 'wobbles', 'wobbling',
-  'bounce', 'bounces', 'bouncing', 'pulse', 'pulses', 'pulsing', 'pulsate',
-  'rotate', 'rotates', 'rotating', 'spinning', 'shake', 'shakes', 'shaking',
-  'blink', 'blinks', 'blinking', 'float', 'floats', 'floating', 'shrink', 'shrinking',
-  'flicker', 'vibrate', 'clockwise', 'counterclockwise',
-];
-
-/** Real words one typo away from an effect word: never "corrected". */
-const REAL_WORDS = new Set([
-  'shape', 'shapes', 'shade', 'share', 'shame', 'snake', 'stake', 'shale', 'shave', 'shaky', 'shakes',
-  'blind', 'brink', 'clink', 'bling', 'flat', 'bloat', 'gloat', 'flout', 'flour', 'flats',
-  'ounce', 'pounce', 'bounced', 'pulses', 'pulsed', 'purse', 'giggle', 'jiggle', 'goggle', 'waggle', 'wiggly',
-  'rotated', 'rotator', 'notate', 'shrinks', 'shrank', 'spanning', 'spinning', 'skinning', 'sinning', 'pinning',
-  'locks', 'floated', 'blinked', 'bobble', 'nobble', 'hobble', 'cobble', 'wobbly', 'wobbled',
-]);
+const TYPO_WORDS = new Set(TYPO_TARGETS);
+const REAL_WORDS = new Set(NOT_TYPOS);
 
 /** Damerau-Levenshtein distance capped at 2 (enough to spot one typo). */
 function typoDistance(a: string, b: string): number {
@@ -59,18 +45,58 @@ function typoDistance(a: string, b: string): number {
   return d[a.length][b.length];
 }
 
-/** Common misspellings that are more than one typo away. */
-const KNOWN_TYPOS: Record<string, string> = { wigel: 'wiggle', wiggel: 'wiggle', wobbel: 'wobble', bounse: 'bounce', bouce: 'bounce', pluse: 'pulse', roatate: 'rotate', rotaite: 'rotate', shaek: 'shake' };
-
 /** Fixes misspelt effect words outside quotes: "make it wigle" → "make it wiggle". */
 export function fixTypos(request: string): string {
   const { masked, quotes } = maskQuotes(request);
   const fixed = masked.replace(/[A-Za-z]{4,}/g, (word) => {
     const low = word.toLowerCase();
-    if (KNOWN_TYPOS[low]) return KNOWN_TYPOS[low];
-    if (EFFECT_VOCAB.includes(low) || REAL_WORDS.has(low) || low.length < 5) return word;
-    const hit = EFFECT_VOCAB.find((v) => typoDistance(low, v) === 1);
+    if (TYPOS[low]) return TYPOS[low];
+    if (TYPO_WORDS.has(low) || REAL_WORDS.has(low) || low.length < 5) return word;
+    const hit = TYPO_TARGETS.find((v) => typoDistance(low, v) === 1);
     return hit ?? word;
   });
   return unmask(fixed, quotes);
+}
+
+// ---- phrase matching (built from vocabulary.ts) -------------------------------------------
+
+/** Lower case, single spaces, hyphens as spaces: the form phrases are compared in. */
+export function normPhrase(s: string): string {
+  return s.toLowerCase().replace(/[\s-]+/g, ' ').trim();
+}
+
+/** A word with its usual endings: spin → spins, spinning, spinned (harmless), spinning; box → boxes. */
+export function wordForms(w: string): string[] {
+  const out = new Set([w]);
+  if (/[^e]e$/.test(w)) {
+    out.add(`${w}s`).add(`${w.slice(0, -1)}ing`).add(`${w}d`);
+  } else if (/(s|sh|ch|x|z|o)$/.test(w)) {
+    out.add(`${w}es`).add(`${w}ing`).add(`${w}ed`);
+  } else if (/[^aeiou]y$/.test(w)) {
+    out.add(`${w.slice(0, -1)}ies`).add(`${w}ing`).add(`${w.slice(0, -1)}ied`);
+  } else {
+    out.add(`${w}s`).add(`${w}ing`).add(`${w}ed`);
+    // Short consonant-vowel-consonant words double the last letter: spin → spinning, hop → hopped.
+    if (w.length <= 4 && /[^aeiou][aeiou][^aeiouwxy]$/.test(w)) out.add(`${w}${w.at(-1)}ing`).add(`${w}${w.at(-1)}ed`);
+  }
+  return [...out];
+}
+
+/** Every form of a phrase: the first word inflected ("animate the stroke" → "animates the stroke", "animating the stroke"…). */
+export function phraseForms(phrase: string): string[] {
+  const [first, ...rest] = normPhrase(phrase).split(' ');
+  return wordForms(first).map((f) => [f, ...rest].join(' '));
+}
+
+/** phrase (all forms, normalised) → value. Earlier entries win on clashes. */
+export function phraseMap<T>(entries: Iterable<[T, readonly string[]]>): Map<string, T> {
+  const map = new Map<string, T>();
+  for (const [value, phrases] of entries) for (const p of phrases) for (const f of phraseForms(p)) if (!map.has(f)) map.set(f, value);
+  return map;
+}
+
+/** One regex matching any of the phrases as whole words, longest first. Spaces and hyphens are interchangeable. */
+export function phraseRegex(phrases: Iterable<string>, flags = 'g'): RegExp {
+  const alts = [...new Set([...phrases].map(normPhrase))].sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s-]+'));
+  return new RegExp(`\\b(?:${alts.join('|')})\\b`, flags);
 }

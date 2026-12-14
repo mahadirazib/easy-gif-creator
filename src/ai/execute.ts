@@ -5,7 +5,7 @@
  * AI coordinate convention: positions (`at`, `from`, `to`, x / y keyframes) are
  * the layer's CENTRE in canvas pixels; times are absolute seconds on the timeline.
  */
-import type { GifDocument, Keyframe, KeyProp, Layer } from '../types/document';
+import type { GifDocument, Keyframe, KeyProp, Layer, ShapeLayer } from '../types/document';
 import { createShapeLayer, createTextLayer, refitText } from '../engine/factory';
 import { presetSettings } from '../engine/animation';
 import { newKeyframeId, round4 } from '../engine/keyframes';
@@ -35,6 +35,21 @@ const SIZES = { small: 0.15, medium: 0.3, large: 0.5 } as const;
 function hex(color: string | undefined): string | null {
   if (!color) return null;
   return parseColor(color)?.hex ?? null;
+}
+
+/**
+ * Outline only (`on`) or filled again. The outline keeps an existing stroke,
+ * otherwise it takes the colour asked for, or the old fill (dark grey if that
+ * is white-ish and would vanish on a light canvas). `width` = the box the
+ * stroke width is based on (a whole icon, so every part gets the same line).
+ */
+export function outlinePatch(l: Layer, on: boolean, color: string | null, width = Math.min(l.width, l.height)): Partial<ShapeLayer> | null {
+  if (l.type !== 'shape') return null;
+  if (!on) return { fillEnabled: true, fillType: 'solid', fill: color ?? (l.fillEnabled ? l.fill : l.stroke) };
+  const pale = /^#(f[0-9a-f]){3}/i.test(l.fill);
+  const stroke = color ?? (l.strokeEnabled && l.strokeWidth > 0 ? l.stroke : pale ? '#111827' : l.fill);
+  const strokeWidth = l.strokeEnabled && l.strokeWidth > 0 ? l.strokeWidth : Math.max(2, Math.round(width / 40));
+  return { fillEnabled: l.shape === 'line' ? l.fillEnabled : false, strokeEnabled: true, stroke, strokeWidth, drawFill: false };
 }
 
 /** Centre point for a position word, for a layer of size w × h. */
@@ -212,11 +227,12 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
           ...(fill ? (a.shape === 'line' ? { stroke: fill } : { fill }) : {}),
           ...(a.name ? { name: a.name } : {}),
         });
+        if (a.outline) layer = { ...layer, ...outlinePatch(layer, true, fill) };
         layer = setCenter(layer, resolvePosition(a.at ?? 'center', doc, layer.width, layer.height));
         doc = { ...doc, layers: [...doc.layers, layer] };
         created.push(layer.id);
         touched.add(layer.id);
-        log.push(`Added ${layer.name}`);
+        log.push(`Added ${layer.name}${a.outline ? ' (outline only)' : ''}`);
         break;
       }
       case 'create_icon': {
@@ -243,6 +259,10 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
         const dx = Math.round(c.x - (box.x + box.width / 2));
         const dy = Math.round(c.y - (box.y + box.height / 2));
         parts = parts.map((l) => ({ ...l, x: l.x + dx, y: l.y + dy }));
+        if (a.outline) {
+          const ink = hex(a.color) ?? '#111827';
+          parts = parts.map((l) => ({ ...l, ...outlinePatch(l, true, ink, Math.min(box.width, box.height)) }) as Layer);
+        }
         if (parts.length === 1) parts[0] = { ...parts[0], name };
         doc = { ...doc, layers: [...doc.layers, ...parts] };
         // Several parts become a group named after the icon, so later actions can target it by name.
@@ -251,7 +271,7 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
           created.push(l.id);
           touched.add(l.id);
         }
-        log.push(`Added the ${a.icon} icon`);
+        log.push(`Added the ${a.icon} icon${a.outline ? ' (outline only)' : ''}`);
         break;
       }
       case 'create_text': {
@@ -270,10 +290,13 @@ export function executePlan(input: GifDocument, actions: AiAction[], selectedIds
       }
       case 'update': {
         const ls = targets(a);
+        const box0 = unionRects(ls.map((x) => layerAABB(x)));
         for (const l0 of ls) {
           let l: Layer = l0;
           const c = hex(a.color);
-          if (c) {
+          const outlined = a.outline !== undefined ? outlinePatch(l, a.outline, c, ls.length > 1 && box0 ? Math.min(box0.width, box0.height) : undefined) : null;
+          if (outlined) l = { ...l, ...outlined } as Layer;
+          else if (c) {
             if (l.type === 'shape') l = { ...l, fillType: 'solid', ...(l.fillEnabled || !l.strokeEnabled ? { fill: c, fillEnabled: true } : { stroke: c }) };
             else if (l.type === 'text') l = { ...l, fillType: 'solid', color: c };
           }

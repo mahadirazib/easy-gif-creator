@@ -17,6 +17,7 @@ const STUB_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24
 import { parsePlan } from '../../src/ai/parse';
 import { SYSTEM_PROMPT, userTurn } from '../../src/ai/prompt';
 import type { AiAction } from '../../src/ai/schema';
+import { EFFECT_VOCAB, OUTLINE_PHRASES } from '../../src/ai/vocabulary';
 
 // ---- seeded random -------------------------------------------------------------------------
 let seed = 1;
@@ -505,6 +506,28 @@ const drawExisting: Gen = (s) => {
   };
 };
 
+/** "Draw a tree in the center with no fill, only strokes. Then animate the stroke": wording from src/ai/vocabulary.ts. */
+const OBJECT_NAMES = ['tree', 'house', 'cat', 'dog', 'flower', 'bird', 'fish', 'car', 'bicycle', 'apple', 'cup', 'book', 'key', 'umbrella', 'mountain', 'boat'];
+const STROKE_WORDS = (EFFECT_VOCAB.drawOn.say ?? []).filter((w) => /^(animate|draw the|draw its)/.test(w));
+const createOutlined: Gen = (s) => {
+  const icon = pick(OBJECT_NAMES);
+  const name = cap(icon);
+  if (s.doc.layers.some((l) => l.name === name)) return null;
+  const color = chance(0.4) ? pick(COLORS) : null;
+  const [posText, pos] = pick(POSITIONS);
+  const outline = chance(0.8);
+  const create: AiAction = { action: 'create_icon', icon, ...(color ? { color } : {}), at: pos as 'center', name, ...(outline ? { outline: true } : {}) };
+  const thing = `${color ? `${color} ` : ''}${icon}`;
+  const an = /^[aeiou]/.test(thing) ? 'an' : 'a';
+  const intro = `${pick(['Draw', 'draw', 'Add', 'Create', 'Make', 'I want'])} ${an} ${thing} ${posText}${outline ? `${pick([' with', ',', ''])} ${pick(OUTLINE_PHRASES)}` : ''}`;
+  if (chance(0.3)) return { request: intro, actions: [create], reply: `Added ${an} ${thing}${outline ? ' outline' : ''}.` };
+  return {
+    request: `${intro}${pick(['. Then ', ', then ', ' and '])}${pick(STROKE_WORDS)}`,
+    actions: [create, { action: 'animate', target: name, effect: 'drawOn' }],
+    reply: `Added ${an} ${thing} that draws itself.`,
+  };
+};
+
 const ICON_NAMES = ['rocket', 'heart', 'bell', 'star', 'house', 'camera', 'music', 'cloud', 'sun', 'moon', 'gift', 'car', 'plane', 'phone', 'mail', 'lock', 'check', 'shopping cart', 'coffee', 'trophy', 'leaf', 'fire', 'bolt', 'globe', 'user', 'calendar', 'clock', 'map pin'];
 /** Icons from the icon library, with presets / line drawing / custom motion. */
 const createIcon: Gen = (s) => {
@@ -636,6 +659,7 @@ const GENERATORS: [Gen, number][] = [
   [createWithMotion, 2],
   [drawExisting, 2],
   [createIcon, 3],
+  [createOutlined, 1],
   [refusal, 2],
   [updateExisting, 2],
   [deleteExisting, 1],

@@ -8,31 +8,30 @@
 import type { GifDocument } from '../types/document';
 import { parseColor } from '../lib/svgColor';
 import type { AiAction, Effect, PositionWord } from './schema';
-import { DRAW_EFFECTS, EffectSchema, PositionSchema, ShapeSchema } from './schema';
+import { DRAW_EFFECTS, SHAPES } from './schema';
 import { resolvePosition, resolveTarget } from './execute';
-import { fixTypos, maskQuotes } from './text';
+import { fixTypos, maskQuotes, normPhrase, phraseMap, phraseRegex } from './text';
+import { CREATE_VERBS, EFFECT_VOCAB, NOT_ICONS, OUTLINE_PHRASES, POSITION_VOCAB, REVERSE_WORDS, SHAPE_VOCAB } from './vocabulary';
 
-const SHAPE_WORDS = /\b(square|rectangle|rect|box|rounded rectangle|circle|ellipse|oval|dot|ball|triangle|star|polygon|hexagon|pentagon|heart|arrow|line)s?\b/;
-const EFFECT_WORDS =
-  /\b(draws? on and off|draws? (?:itself|themselves|on|in)|(?:being|gets?|is) drawn(?: on)?|sketch(?:es|ing)?(?: itself)?|handwrit(?:e|es|ing)|trac(?:e|es|ing)(?: (?:the|its) outlines?)?|eras(?:e|es|ing)(?: itself)?|draws? off|swing(?:s|ing)?|rock(?:s|ing)?|sway(?:s|ing)?|spin(?:s|ning)?|rotat(?:e|es|ing)|turn(?:s|ing)?|pulse(?:s)?|pulsat(?:e|es|ing)|bounc(?:e|es|ing)|jump(?:s|ing)?|blink(?:s|ing)?|flash(?:es|ing)?|shak(?:e|es|ing)|wiggl(?:e|es|ing)|wobbl(?:e|es|ing)|float(?:s|ing)?|hover(?:s|ing)?|fade(?:s)? ?in|fade(?:s)? ?out|zoom(?:s)? ?in|zoom(?:s)? ?out|grow(?:s|ing)?|shrink(?:s|ing)?|slide(?:s)? in(?: from(?: the)? (?:left|right|top|bottom))?)\b/g;
-const POS_WORDS = /\b(?:in|at|to|on)(?: the)? (center|centre|middle|top[- ]left|top[- ]right|bottom[- ]left|bottom[- ]right|top|bottom|left|right)\b/;
+// Word lists come from vocabulary.ts; these are the matchers built from them.
+const SHAPE_OF = phraseMap(Object.entries(SHAPE_VOCAB).map(([k, e]) => [k as (typeof SHAPES)[number], e.say ?? []]));
+const SHAPE_WORDS = phraseRegex(SHAPE_OF.keys(), '');
+const EFFECT_OF = phraseMap(Object.entries(EFFECT_VOCAB).map(([k, e]) => [k as Effect, e.say ?? []]));
+const EFFECT_WORDS = phraseRegex(EFFECT_OF.keys());
+const POSITION_OF = new Map(Object.entries(POSITION_VOCAB).flatMap(([k, ps]) => ps.map((p) => [normPhrase(p), k as PositionWord] as const)));
+const POS_WORDS = new RegExp(`\\b(?:in|at|to|on|near|into|towards?)(?: the)? (${phraseRegex(POSITION_OF.keys(), '').source})`);
+const OUTLINE_WORDS = phraseRegex(OUTLINE_PHRASES);
+const REVERSE = phraseRegex(REVERSE_WORDS, '');
+const CREATE = new RegExp(`\\b(${CREATE_VERBS.join('|')})\\b`);
 
-function effectFor(word: string, reverse: boolean): Effect | null {
-  const w = word.replace(/\s+/g, '');
-  if (/^draws?onandoff/.test(w)) return 'drawOnOff';
-  if (/^(draws?(itself|themselves|on|in)|(being|gets?|is)drawn|sketch|handwrit)/.test(w)) return 'drawOn';
-  if (/^(eras|draws?off)/.test(w)) return 'drawOff';
-  if (/^trac/.test(w)) return 'trace';
-  if (/^(swing|rock|sway)/.test(w)) return 'wiggle';
-  if (/^(spin|rotat|turn)/.test(w)) return reverse ? 'spinReverse' : 'spin';
-  if (/^slide/.test(w)) {
-    const dir = /right/.test(word) ? 'Right' : /top/.test(word) ? 'Top' : /bottom/.test(word) ? 'Bottom' : 'Left';
-    return `slideIn${dir}` as Effect;
-  }
-  const r = EffectSchema.safeParse(w.replace(/(ing|es|s)$/, '').replace(/at$/, 'e'));
-  if (r.success) return r.data;
-  const r2 = EffectSchema.safeParse(w.replace(/(ing|s)$/, ''));
-  return r2.success ? r2.data : null;
+function effectFor(phrase: string, reverse: boolean): Effect | null {
+  const e = EFFECT_OF.get(normPhrase(phrase)) ?? null;
+  return e === 'spin' && reverse ? 'spinReverse' : e;
+}
+
+/** The clause without its effect and outline phrases, so "draw the lines" or "only strokes" can't create a line. */
+function withoutEffects(low: string): string {
+  return low.replace(EFFECT_WORDS, ' ').replace(OUTLINE_WORDS, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function findColor(text: string): string | undefined {
@@ -46,16 +45,14 @@ function findColor(text: string): string | undefined {
 
 function findPosition(text: string): PositionWord | undefined {
   const m = text.toLowerCase().match(POS_WORDS);
-  if (!m) return undefined;
-  const r = PositionSchema.safeParse(m[1]);
-  return r.success && typeof r.data === 'string' ? r.data : undefined;
+  return m ? POSITION_OF.get(normPhrase(m[1])) : undefined;
 }
 
 function findEffects(text: string): Effect[] {
   const out: Effect[] = [];
-  const reverse = /counter[- ]?clockwise|anti[- ]?clockwise|reverse/.test(text);
+  const reverse = REVERSE.test(text);
   for (const m of text.toLowerCase().matchAll(EFFECT_WORDS)) {
-    const e = effectFor(m[1], reverse);
+    const e = effectFor(m[0], reverse);
     if (e && !out.includes(e)) out.push(e);
   }
   return out;
@@ -84,7 +81,7 @@ function effectActions(target: string, effects: Effect[], doc: Pick<GifDocument,
 /** Splits "x and y, then z" into clauses. */
 function clauses(text: string): string[] {
   return text
-    .split(/(?:[.;!?]|,?\s+then\s+|,\s*and\s+|\s+and\s+(?=(?:add|create|make|draw|put|place|insert|move|rotate|spin|delete|remove)\b))/i)
+    .split(new RegExp(`(?:[.;!?]|,?\\s+then\\s+|,\\s*and\\s+|\\s+and\\s+(?=(?:${[...CREATE_VERBS, 'move', 'rotate', 'spin', 'delete', 'remove', 'animate'].join('|')})\\b))`, 'i'))
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -112,9 +109,12 @@ export function rulePlan(request: string, doc: GifDocument, selectedIds: readonl
       continue;
     }
 
-    // Create.
-    const create = low.match(/\b(add|create|draw|insert|put|place|make|write|type)\b/);
-    const shapeM = low.match(SHAPE_WORDS);
+    // Create. Effect / outline phrases are taken out first ("draw the lines" animates, it doesn't add a line).
+    const rest = withoutEffects(low);
+    const create = rest.match(CREATE);
+    const shapeM = rest.match(SHAPE_WORDS);
+    const outline = OUTLINE_WORDS.test(low);
+    OUTLINE_WORDS.lastIndex = 0;
     const quoteM = clause.match(/"#q(\d+)"/);
     const quoted = quoteM ? quotes[Number(quoteM[1])] : undefined;
     // `make "Sale" red` edits an existing layer; `make a "Sale" text` / `add "Sale"` creates one.
@@ -128,21 +128,23 @@ export function rulePlan(request: string, doc: GifDocument, selectedIds: readonl
       actions.push(...effectActions(name, effects, doc));
       continue;
     }
-    const icon = create && findIcon(low);
+    // "a tree icon", or any object that isn't a built-in shape ("draw a tree", "add a house"): the icon library.
+    const icon = create && (findIcon(rest) ?? (!shapeM ? findObject(rest) : null));
     if (icon) {
       const name = icon.replace(/\b\w/g, (c) => c.toUpperCase());
       const size = /\b(small|tiny|little)\b/.test(low) ? 'small' : /\b(large|big|huge)\b/.test(low) ? 'large' : undefined;
       counter++;
-      actions.push({ action: 'create_icon', icon, name, ...(color ? { color } : {}), ...(size ? { size } : {}), ...(at ? { at } : {}) });
+      actions.push({ action: 'create_icon', icon, name, ...(color ? { color } : {}), ...(size ? { size } : {}), ...(at ? { at } : {}), ...(outline ? { outline: true } : {}) });
       last = name;
       actions.push(...effectActions(name, effects, doc));
       continue;
     }
-    if (create && shapeM && (/\b(add|create|draw|insert|put|place)\b/.test(low) || /\b(a|an|one)\s/.test(low))) {
-      const shape = ShapeSchema.parse(shapeM[1].replace(/\s+/g, ''));
+    if (create && shapeM && (/\b(add|create|draw|insert|put|place|generate|include)\b/.test(rest) || /\b(a|an|one)\s/.test(rest))) {
+      const shape = SHAPE_OF.get(normPhrase(shapeM[0]))!;
+      const word = normPhrase(shapeM[0]).replace(/(es|s)$/, '');
       const size = /\b(small|tiny|little)\b/.test(low) ? 'small' : /\b(large|big|huge)\b/.test(low) ? 'large' : 'medium';
-      const name = `${shapeM[1].replace(/\b\w/g, (c) => c.toUpperCase())} ${++counter}`;
-      actions.push({ action: 'create_shape', shape, size, name, ...(color ? { color } : {}), ...(at ? { at } : {}) });
+      const name = `${word.replace(/\b\w/g, (c) => c.toUpperCase())} ${++counter}`;
+      actions.push({ action: 'create_shape', shape, size, name, ...(color ? { color } : {}), ...(at ? { at } : {}), ...(outline ? { outline: true } : {}) });
       last = name;
       actions.push(...effectActions(name, effects, doc));
       continue;
@@ -176,11 +178,28 @@ export function rulePlan(request: string, doc: GifDocument, selectedIds: readonl
       actions.push(...effectActions(target, rest, doc));
       continue;
     }
-    if (color && /\b(make|turn|color|colour|change|set|paint)\b/.test(low)) actions.push({ action: 'update', target, color });
+    if (outline || /\b(fill it|filled|solid fill|add (?:a |the )?fill)\b/.test(low)) actions.push({ action: 'update', target, outline, ...(color ? { color } : {}) });
+    else if (color && /\b(make|turn|color|colour|change|set|paint)\b/.test(low)) actions.push({ action: 'update', target, color });
     else if (at && /\b(move|put|place|position)\b/.test(low)) actions.push({ action: 'update', target, at });
     actions.push(...effectActions(target, effects, doc));
   }
   return actions;
+}
+
+const ADJECTIVES = /^(small|tiny|little|large|big|huge|medium|new|nice|cute|simple|cool|beautiful|pretty|single|another|bright|dark|light|thin|thick|bold|my|me|us|please|then|and|very|really|quick|simple)$/;
+
+/**
+ * "draw a tree at the center" → "tree": the object after a create verb and an
+ * article, without colours and adjectives. Null for built-in shapes, text and
+ * words in NOT_ICONS ("add background music" must stay a refusal).
+ */
+function findObject(rest: string): string | null {
+  const verbs = CREATE_VERBS.join('|');
+  const m = rest.match(new RegExp(`\\b(?:${verbs})\\s+(?:me\\s+|us\\s+)?(?:an?|the|one|some|two|three)\\s+((?:[a-z]+\\s+){0,3}?[a-z]+)(?=\\s+(?:at|in|on|to|that|which|who|with|and|near|from|for|over|under|above|below|beside|next|inside|then)\\b|\\s*,|\\s*$)`));
+  if (!m) return null;
+  const words = m[1].split(' ').filter((w) => !ADJECTIVES.test(w) && !(w.length > 2 && parseColor(w)));
+  if (!words.length || words.some((w) => NOT_ICONS.includes(w)) || SHAPE_OF.has(words.join(' '))) return null;
+  return words.slice(-2).join(' ');
 }
 
 /** "add a red rocket icon" → "rocket"; "an icon of a shopping cart" → "shopping cart". */
@@ -303,7 +322,7 @@ function alignCreates(model: AiAction[], rules: AiAction[], request: string): Ai
   return model.map((a) => {
     if (!isCreate(a)) return a;
     const r = wanted[i++];
-    const out: Create = { ...a, ...(r.at ? { at: r.at } : {}), ...(r.color ? { color: r.color } : {}) } as Create;
+    const out: Create = { ...a, ...(r.at ? { at: r.at } : {}), ...(r.color ? { color: r.color } : {}), ...('outline' in r && r.outline ? { outline: true } : {}) } as Create;
     if (out.action === 'create_shape' && r.action === 'create_shape') out.shape = r.shape;
     // The user's exact text; the old text stays as the name so later actions still find the layer.
     if (out.action === 'create_text' && r.action === 'create_text' && out.text !== r.text) return { ...out, text: r.text, name: out.name ?? out.text.slice(0, 24) };

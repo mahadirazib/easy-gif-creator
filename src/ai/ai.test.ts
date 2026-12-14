@@ -430,3 +430,61 @@ describe('fine-tuned model quirks', () => {
     expect(r.warnings).toEqual([]);
   });
 });
+
+describe('general wording (vocabulary.ts)', () => {
+  const ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" color="currentColor"><path fill="currentColor" d="M12 2L20 20H4Z"/><path fill="currentColor" d="M11 20h2v3h-2z"/></svg>';
+  const TREE = 'draw a tree at the center with no fill, only stokes. Then animate the stroke';
+
+  it('reads "draw a tree … no fill, only stokes … animate the stroke" without the model', () => {
+    const doc = createDocument(500, 500);
+    expect(fixTypos(TREE)).toContain('only strokes');
+    const { actions, source } = choosePlan([], TREE, doc, []);
+    expect(source).toBe('rules');
+    expect(actions).toEqual([
+      { action: 'create_icon', icon: 'tree', name: 'Tree', at: 'center', outline: true },
+      { action: 'animate', target: 'Tree', effect: 'drawOn' },
+    ]);
+    const r = executePlan(doc, actions, [], { icons: { tree: ICON } });
+    expect(r.errors).toEqual([]);
+    for (const l of r.doc.layers) {
+      if (l.type !== 'shape') throw new Error('expected shapes');
+      expect(l).toMatchObject({ fillEnabled: false, strokeEnabled: true, stroke: '#111827', drawFill: false });
+      expect(l.keyframes.drawEnd?.length).toBe(2);
+    }
+  });
+
+  it('understands other everyday phrasing', () => {
+    const doc = createDocument(500, 500);
+    const plan = (r: string) => rulePlan(r, doc, []);
+    expect(plan('draw a house in the middle and make it sketch itself')).toEqual([
+      { action: 'create_icon', icon: 'house', name: 'House', at: 'center' },
+      { action: 'animate', target: 'House', effect: 'drawOn' },
+    ]);
+    expect(plan('add a hollow red circle at the top and make it spin')[0]).toMatchObject({ action: 'create_shape', shape: 'circle', color: 'red', at: 'top', outline: true });
+    expect(plan('I want a heart in the center that beats').map((a) => (a.action === 'animate' ? a.effect : a.action))).toEqual(['create_shape', 'pulse']);
+    expect(plan('draw a sun in the top right corner, rotate it anticlockwise')).toMatchObject([{ icon: 'sun', at: 'top-right' }, { effect: 'spinReverse' }]);
+    expect(plan('make a star with just the outline and animate the outline')).toMatchObject([{ shape: 'star', outline: true }, { effect: 'drawOn' }]);
+    expect(plan('add a circle and make it bob')[1]).toMatchObject({ effect: 'float' });
+    // Effect / outline phrases never create a line, and things the editor can't add stay a refusal.
+    expect(plan('draw a star and draw the lines').filter((a) => a.action === 'create_shape')).toHaveLength(1);
+    expect(plan('add background music')).toEqual([]);
+  });
+
+  it('turns model answers with an unknown shape or fill:"none" into an outlined icon', () => {
+    expect(ActionSchema.parse(normalizeActionShape({ action: 'create_shape', shape: 'tree', fill: 'none', stroke: 'green', at: 'center' }))).toEqual({ action: 'create_icon', icon: 'tree', color: 'green', at: 'center', outline: true });
+    expect(ActionSchema.parse(normalizeActionShape({ action: 'update', target: 'Star', style: 'outline' }))).toEqual({ action: 'update', target: 'Star', outline: true });
+    expect(ActionSchema.parse(normalizeActionShape({ action: 'create_shape', shape: 'circle', fill: 'red' }))).toEqual({ action: 'create_shape', shape: 'circle', color: 'red' });
+    expect(EffectSchema.parse('stroke')).toBe('drawOn');
+    expect(EffectSchema.parse('Spinning')).toBe('spin');
+    expect(EffectSchema.parse('fade-in')).toBe('fadeIn');
+  });
+
+  it('update outline on / off keeps the colour readable', () => {
+    let doc = createDocument(400, 400);
+    doc = { ...doc, layers: [createShapeLayer(doc, 'star', { name: 'Star', fill: '#ff0000' })] };
+    const off = executePlan(doc, [ActionSchema.parse({ action: 'update', target: 'Star', outline: true })]).doc;
+    expect(off.layers[0]).toMatchObject({ fillEnabled: false, strokeEnabled: true, stroke: '#ff0000' });
+    const on = executePlan(off, [ActionSchema.parse({ action: 'update', target: 'Star', outline: false, color: 'blue' })]).doc;
+    expect(on.layers[0]).toMatchObject({ fillEnabled: true, fill: '#0000ff' });
+  });
+});

@@ -30,7 +30,8 @@ How to animate, in this order:
 2. Only if no effect matches, build it with move ("via" = points passed on the way: arc, zigzag, loop) or keyframes ("repeat" = play the frames again: a number or "loop").
 3. If the editor can't do it (sound, 3D, video, filters...), say so in reply and leave it out.
 Text in quotes is text to add: use create_text with that exact text, never a shape.
-Icons (rocket, heart, bell, cart...): use create_icon with a simple English name.`;
+Icons (rocket, heart, bell, cart...): use create_icon with a simple English name. Any other object (tree, house, cat...) is an icon too.
+"outline":true on create_shape, create_icon or update = no fill, only the outline/strokes.`;
 
 export interface FewShot {
   user: string;
