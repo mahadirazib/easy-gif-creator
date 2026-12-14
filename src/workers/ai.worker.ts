@@ -90,6 +90,17 @@ async function load(req: Extract<AiWorkerRequest, { type: 'load' }>) {
   };
 
   tokenizer = await AutoTokenizer.from_pretrained(req.model, { progress_callback });
+  // Newer exports keep the chat format in chat_template.jinja, which Transformers.js doesn't read; and a
+  // tokenizer_config.json cached by the browser before the template was added has none either. Load it directly.
+  if (!tokenizer.chat_template) {
+    const url = req.local ? `${req.localPath}${req.model}/chat_template.jinja` : `https://huggingface.co/${req.model}/resolve/main/chat_template.jinja`;
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (res.ok) tokenizer.chat_template = await res.text();
+    } catch {
+      // Leave it unset: generation then reports the missing template.
+    }
+  }
   model = await AutoModelForCausalLM.from_pretrained(req.model, { dtype: dtype as 'q8', device, progress_callback });
   post({ type: 'status', text: 'Warming up…' });
   // A one-token run compiles the shaders / kernels so the first real request is fast.

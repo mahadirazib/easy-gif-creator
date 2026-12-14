@@ -17,7 +17,7 @@ ai-training/
 
 1. `npm run ai:colab` builds `ai-training/ai-training-colab.zip` (fresh data + scripts + `colab_train.ipynb`).
 2. In Colab: **File → Upload notebook** → `ai-training/colab_train.ipynb`, **Runtime → Change runtime type → T4 GPU**, **Run all**, and upload the zip when asked.
-3. Unzip the downloaded `easy-motion-lora.zip` into `public/models/`, then in the app: AI panel → Model → Custom → `/models/easy-motion-lora`.
+3. Unzip the downloaded `easy-motion-lora.zip` into `public/models/` (replacing the shipped model). It is the app's default model, so nothing else needs changing.
 
 **Kaggle** (2× T4, runs in the background, usually faster): `npm run ai:kaggle` builds `ai-training/ai-training-kaggle.zip`; upload it as a private Dataset, import `ai-training/kaggle_train.ipynb` as a notebook, set Accelerator → GPU T4 x2 and Internet → On, add the dataset as input, then **Save Version → Save & Run All**. The model is `easy-motion-lora.zip` in the version's Output tab.
 
@@ -65,10 +65,8 @@ Produces `onnx/model_quantized.onnx` (WASM), `model_q4.onnx` and `model_q4f16.on
 
 Choose one:
 
-- **Self-hosted:** keep the folder in `public/models/easy-motion-lora/`. It is served as `/models/easy-motion-lora/`. In the AI panel (with AI off), choose **Model → Custom**, enter `/models/easy-motion-lora` and click **Use**.
-- **Hugging Face:** upload the folder to a model repo and enter its id (`you/easy-motion-lora`) as the custom model.
-
-Custom models get one few-shot example instead of three; the setting is `customModelInfo` in `src/ai/models.ts`. A fine-tuned model doesn't need more, so prompts are shorter and replies faster. The choice is stored in localStorage (`easy-motion-creator:ai-model`).
+- **Self-hosted (the shipped default):** the folder `public/models/easy-motion-lora/` is served as `/models/easy-motion-lora/` and listed first in `AI_MODELS` (`src/ai/models.ts`) as *Easy Motion AI*, with `fewShots: 0` because training used no examples. Its `.onnx` files are in Git LFS (`.gitattributes`). Replacing the folder with a newly trained export updates the default model.
+- **Another model:** add an entry to `AI_MODELS`, with an id that is either `/models/<folder>` or a Hugging Face repo id. Users pick models from that list; the choice is stored in localStorage (`easy-motion-creator:ai-model`).
 
 ## Hooks in the app
 

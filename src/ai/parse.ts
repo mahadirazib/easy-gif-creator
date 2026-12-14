@@ -146,7 +146,8 @@ export function parsePlan(text: string): ParsedPlan {
   let list: unknown[] = [];
   if (Array.isArray(raw)) list = raw;
   else if (typeof raw === 'object') {
-    const o = raw as Record<string, unknown>;
+    // Top-level keys are matched case-insensitively ("Actions", "Reply" happen).
+    const o = Object.fromEntries(Object.entries(raw as Record<string, unknown>).map(([k, v]) => [k.toLowerCase(), v]));
     if (Array.isArray(o.actions)) list = o.actions;
     else if (o.action || o.type) list = [o];
     if (typeof o.reply === 'string') reply = o.reply;

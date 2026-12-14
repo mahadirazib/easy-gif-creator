@@ -55,7 +55,7 @@ A Photopea / Canva-style **motion graphics** editor (formerly *Easy GIF Creator*
 
 - **Motion paths**: when both X and Y are keyframed, the selected layer's path is drawn on the canvas with draggable keyframe dots. In Properties → *Motion path* you can switch between **Raw path** (straight lines, corners at each keyframe) and **Smooth curve**, set the **Smoothness** in between, and **Simplify** the path to remove keyframes that barely change it.
 - **AI assistant (optional, on-device)**: switch on *Enable AI* in the header and describe what you want, for example "add a yellow star in the center and make it spin and pulse" or "spin the wheels of my car and move it from left to right".
-  - A small language model (SmolLM2-360M, about 270–365 MB, downloaded once and cached) runs in a Web Worker in your browser. Nothing is sent to a server.
+  - A small language model runs in a Web Worker in your browser. Nothing is sent to a server. The default is **Easy Motion AI**: SmolLM2-360M fine-tuned on this editor's actions (about 270–365 MB, served with the app from `public/models/easy-motion-lora/` and cached by the browser). The base SmolLM2 and Qwen2.5 models are in the list too.
   - Its answer is strict JSON. The app repairs and validates it, then applies it to the canvas as one undo step.
   - Imported SVG parts can be targeted by shape and position: round parts at the bottom of a group are tagged as wheels.
   - It can add icons from the icon library ("add a rocket icon that draws itself"), and uses preset effects first, keyframes and motion paths only when no preset fits, and says so when something isn't possible.
@@ -111,6 +111,7 @@ src/
 ## Scripts
 
 ```bash
+git lfs install      # once per machine: the fine-tuned AI model (≈1 GB) is stored with Git LFS
 npm install
 npm run dev          # start the dev server (writes the icon library to public/icons/ on first run, ~1 min)
 npm run build        # type-check + production build (dist/)

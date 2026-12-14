@@ -16,6 +16,7 @@
   AddType image/svg+xml .svg
   AddType application/manifest+json .webmanifest
   AddType application/xml .xml
+  AddType application/octet-stream .onnx
 </IfModule>
 
 # Icon name lists and chunks (public/icons) are plain JSON: compress them.
@@ -32,6 +33,11 @@
   # Icons change only when the icon packages are updated.
   <FilesMatch "\.json$">
     ExpiresDefault "access plus 7 days"
+  </FilesMatch>
+  # The AI model (public/models): ~1 GB, only fetched when someone enables AI.
+  # Transformers.js also keeps it in the browser's cache storage.
+  <FilesMatch "\.onnx$">
+    ExpiresDefault "access plus 30 days"
   </FilesMatch>
   # Share image, touch icon, favicon.
   <FilesMatch "\.(png|svg|webmanifest)$">

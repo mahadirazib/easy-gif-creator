@@ -35,7 +35,8 @@ test('AI is off by default: no worker, no model download, no AI code loaded', as
 
 test('enabling AI loads the worker; disabling terminates it', async ({ page }) => {
   // Block real model downloads: we only check the worker lifecycle and the error path.
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort());
+  // (The default model is served by the app itself from /models/, the others come from Hugging Face.)
+  await page.route(/huggingface\.co|hf\.co|\/models\//, (r) => r.abort());
   await createDocument(page, 400, 300);
   const workerStarted = page.waitForEvent('worker');
   await page.getByTestId('ai-toggle').click();
@@ -50,7 +51,7 @@ test('enabling AI loads the worker; disabling terminates it', async ({ page }) =
   await expect(page.getByTestId('ai-toggle')).toHaveAttribute('aria-checked', 'false');
   await expect(page.getByTestId('ai-disabled-hint')).toBeVisible();
   // The blocked model download is expected here.
-  errors = errors.filter((e) => !/huggingface\.co/.test(e));
+  errors = errors.filter((e) => !/huggingface\.co|\/models\//.test(e));
 });
 
 test('chat applies the model’s JSON actions to the canvas as one undo step', async ({ page }) => {

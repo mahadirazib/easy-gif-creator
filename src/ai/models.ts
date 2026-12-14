@@ -1,11 +1,13 @@
 /**
- * Model choices. Default: SmolLM2-360M-Instruct (Apache-2.0), ~270 MB on WebGPU
- * (q4f16) or ~365 MB on WASM (q8). Its ONNX weights are published by Hugging
- * Face, and the browser caches them, so later sessions start offline.
+ * Model choices. Default: our fine-tuned SmolLM2-360M (LoRA-merged, trained with
+ * ai-training/ on the app's own action schema), served with the app from
+ * public/models/easy-motion-lora/ (~270 MB on WebGPU as q4f16, ~365 MB on WASM
+ * as q8). It needs no few-shot examples, so prompts are short and answers fast.
+ * The base models are downloaded from Hugging Face. The browser caches whichever
+ * model is used, so it's downloaded once.
  *
- * A custom (e.g. LoRA-merged) model can be used instead: a Hugging Face repo id
- * with an onnx/ folder, or files you host next to the app under
- * public/models/<id>/ (see ai-training/README.md).
+ * Ids starting with "/" are files next to the app (public/models/<name>/);
+ * anything else is a Hugging Face repo id.
  */
 export interface AiModelInfo {
   id: string;
@@ -21,14 +23,23 @@ export interface AiModelInfo {
 
 export const AI_MODELS: AiModelInfo[] = [
   {
+    id: '/models/easy-motion-lora',
+    label: 'Easy Motion AI (fine-tuned, recommended)',
+    size: { webgpu: '≈270 MB', wasm: '≈365 MB' },
+    dtype: { webgpu: 'q4f16', wasm: 'q8' },
+    // Trained on system prompt + request only, so it gets exactly that.
+    fewShots: 0,
+    note: 'SmolLM2 360M fine-tuned on this editor: follows the format without examples, so it answers faster and more accurately.',
+  },
+  {
     id: 'HuggingFaceTB/SmolLM2-360M-Instruct',
-    label: 'SmolLM2 360M (recommended)',
+    label: 'SmolLM2 360M (base model)',
     size: { webgpu: '≈270 MB', wasm: '≈365 MB' },
     // WASM: q8 decodes fastest on CPU. (q4 would allow the prompt-prefix cache,
     // see ai.worker.ts, but its 4-bit matmuls are slower on CPU overall.)
     dtype: { webgpu: 'q4f16', wasm: 'q8' },
     fewShots: 3,
-    note: 'Smallest model that follows the JSON format reliably with examples.',
+    note: 'The untuned base model, guided by examples in every prompt (slower, less accurate).',
   },
   {
     id: 'onnx-community/Qwen2.5-0.5B-Instruct',

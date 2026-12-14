@@ -422,3 +422,11 @@ describe('real-model mistakes (SmolLM2, 4 few-shots)', () => {
     expect(honest).toMatchObject({ source: 'none', declined: true, reply: "I can't add sound." });
   });
 });
+
+describe('fine-tuned model quirks', () => {
+  it('accepts top-level keys in any case ("Actions")', () => {
+    const r = parsePlan('{"reply":"Added a rocket icon.","Actions":[{"action":"create_icon","icon":"rocket","at":"left","name":"Rocket"},{"action":"animate","target":"Rocket","effect":"drawOn"}]}');
+    expect(r.plan.actions.map((a) => a.action)).toEqual(['create_icon', 'animate']);
+    expect(r.warnings).toEqual([]);
+  });
+});

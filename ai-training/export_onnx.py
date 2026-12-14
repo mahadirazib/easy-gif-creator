@@ -46,6 +46,17 @@ def main():
     for f in tmp.iterdir():
         if f.suffix in (".json", ".txt", ".model", ".jinja"):
             shutil.copy(f, dest / f.name)
+    # Newer transformers save the chat template as chat_template.jinja; Transformers.js reads it
+    # only from tokenizer_config.json ("Cannot use apply_chat_template()" otherwise).
+    tpl, cfg_path = dest / "chat_template.jinja", dest / "tokenizer_config.json"
+    if tpl.exists() and cfg_path.exists():
+        import json
+
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not cfg.get("chat_template"):
+            cfg["chat_template"] = tpl.read_text(encoding="utf-8")
+            cfg_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            print("copied chat_template.jinja into tokenizer_config.json")
     fp32 = onnx_dir / "model.onnx"
     shutil.copy(tmp / "model.onnx", fp32)
     if (tmp / "model.onnx_data").exists():

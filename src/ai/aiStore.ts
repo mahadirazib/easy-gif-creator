@@ -8,7 +8,7 @@
  */
 import { create } from 'zustand';
 import { useEditor } from '../store/editorStore';
-import { CUSTOM_MODEL_KEY, DEFAULT_MODEL, modelById } from './models';
+import { AI_MODELS, CUSTOM_MODEL_KEY, DEFAULT_MODEL, modelById } from './models';
 import type { ChatMessage } from './prompt';
 import type { AiWorkerRequest, AiWorkerResponse } from './protocol';
 
@@ -62,7 +62,9 @@ let session = 0;
 
 function savedModel(): string {
   try {
-    return localStorage.getItem(CUSTOM_MODEL_KEY) || DEFAULT_MODEL.id;
+    // Only models from the list (an old custom path or a removed model falls back to the default).
+    const saved = localStorage.getItem(CUSTOM_MODEL_KEY);
+    return saved && AI_MODELS.some((m) => m.id === saved) ? saved : DEFAULT_MODEL.id;
   } catch {
     return DEFAULT_MODEL.id;
   }

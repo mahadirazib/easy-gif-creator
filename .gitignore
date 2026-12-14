@@ -55,8 +55,9 @@ ai-training/data/
 ai-training/out/
 .venv/
 __pycache__/
-# Self-hosted model weights (large)
-public/models/
+# Self-hosted model weights: only the shipped fine-tuned model is versioned (its .onnx files via Git LFS, see .gitattributes)
+public/models/*
+!public/models/easy-motion-lora/
 # Icon library chunks, generated from @iconify-json/* by scripts/build-icons.mjs (npm run icons)
 public/icons/
 

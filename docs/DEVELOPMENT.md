@@ -2,6 +2,7 @@
 
 ## Requirements
 - Node.js 20+ and npm
+- **Git LFS** for the fine-tuned AI model (`public/models/easy-motion-lora/onnx/*.onnx`, ≈1 GB). Run `git lfs install` once before cloning. If you cloned without it, run `git lfs pull`. Without the real files, the default AI model can't load (the other models in the list still work).
 - For E2E tests: `npx playwright install chromium`
 
 ## Scripts

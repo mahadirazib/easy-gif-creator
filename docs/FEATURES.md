@@ -51,8 +51,8 @@
 
 ## AI assistant: `src/ai/`
 - **Enable AI** sits in the header. The chat sidebar appears to the left of the layers sidebar.
-- The default model is SmolLM2-360M-Instruct. It uses q4f16 on WebGPU (about 270 MB) or q8 on WASM (about 365 MB), and the browser caches the files.
-- Custom fine-tuned models can be used: a Hugging Face repo id, or `/models/<name>` served from `public/models/`.
+- The default model is **Easy Motion AI** (`/models/easy-motion-lora`): SmolLM2-360M fine-tuned with `ai-training/` and shipped with the app in `public/models/` (Git LFS). It uses q4f16 on WebGPU (about 270 MB; q4 when the GPU lacks fp16) or q8 on WASM (about 365 MB), and the browser caches the files. It gets no few-shot examples (it was trained without them), so prompts are short.
+- The list also has the base SmolLM2-360M-Instruct (3 examples) and Qwen2.5-0.5B (4 examples), loaded from Hugging Face. Models are picked from the list only (`AI_MODELS` in `src/ai/models.ts`); there is no free-text model field.
 - Actions: `create_shape`, `create_text`, `update`, `animate`, `move`, `keyframes`, `delete` and `canvas`.
   - Positions are **centre points**, either a word (`center`, `top-left`, `offscreen-right`, …) or `{x, y}`. Times are absolute seconds.
   - The executor converts these to top-left and layer-local times.

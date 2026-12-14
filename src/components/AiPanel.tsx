@@ -55,7 +55,6 @@ export function AiPanel() {
   const modelId = useAi((s) => s.modelId);
   const { setEnabled, setPanelOpen, send, abort, clearChat, setModel } = useAi.getState();
   const [input, setInput] = useState('');
-  const [custom, setCustom] = useState(AI_MODELS.some((m) => m.id === modelId) ? '' : modelId);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -92,13 +91,7 @@ export function AiPanel() {
           <p>
             Turning it on downloads a small language model once ({info.size.webgpu} with WebGPU, {info.size.wasm} without) and caches it. Turning it off frees all of its memory.
           </p>
-          <SelectField label="Model" value={AI_MODELS.some((m) => m.id === modelId) ? modelId : 'custom'} onChange={(v) => (v === 'custom' ? custom && setModel(custom) : setModel(v))} options={[...AI_MODELS.map((m) => ({ value: m.id, label: m.label })), { value: 'custom', label: 'Custom (fine-tuned)…' }]} testId="ai-model-select" />
-          <div className="flex gap-1">
-            <input className="field flex-1" placeholder="org/model or /models/my-lora" value={custom} onChange={(e) => setCustom(e.target.value)} data-testid="ai-custom-model" />
-            <Button size="sm" disabled={!custom.trim()} onClick={() => setModel(custom.trim())}>
-              Use
-            </Button>
-          </div>
+          <SelectField label="Model" value={modelId} onChange={(v) => setModel(v)} options={AI_MODELS.map((m) => ({ value: m.id, label: m.label }))} testId="ai-model-select" />
           <p className="text-[11px] text-gray-500">{info.note}</p>
           <Button variant="primary" className="w-full" onClick={() => setEnabled(true)} data-testid="ai-enable">
             Enable AI
