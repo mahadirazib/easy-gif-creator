@@ -1,4 +1,4 @@
-import { AlignCenter, AlignLeft, AlignRight, Bold, Group, Italic, Repeat, Ungroup } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, Bold, Group, Italic, PenTool, Repeat, Ungroup } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import type { AnimationPreset, ImageLayer, Layer, ShapeKind, ShapeLayer, TextLayer } from '../types/document';
 import { EASING_LABELS } from '../engine/easing';
@@ -302,6 +302,12 @@ function ShapeProperties({ layer }: { layer: ShapeLayer }) {
         options={(layer.pathData ? [...SHAPE_ORDER, 'path' as const] : SHAPE_ORDER).map((k) => ({ value: k, label: SHAPE_LABELS[k] }))}
         onChange={(shape) => set({ shape })}
       />
+      {layer.shape === 'path' && (
+        <Button size="sm" className="w-full" onClick={() => useEditor.getState().startPathEdit(layer.id)} disabled={layer.locked} title="Move, add, remove and convert points (A, Enter or double-click)" data-testid="prop-edit-points">
+          <PenTool size={14} />
+          Edit points
+        </Button>
+      )}
       {layer.shape === 'path' && (
         <Toggle
           label="Even-odd fill (cut holes where outlines overlap)"

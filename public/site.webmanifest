@@ -1,0 +1,15 @@
+{
+  "name": "Easy Motion Creator – AI Motion Graphics Maker",
+  "short_name": "Motion Creator",
+  "description": "Super easy motion graphics maker with an on-device AI assistant. Animate text, shapes and icons; export GIF, MP4 or transparent MOV.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#141518",
+  "theme_color": "#6366f1",
+  "categories": ["design", "graphics", "productivity"],
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

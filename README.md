@@ -9,6 +9,7 @@ A Photopea / Canva-style **motion graphics** editor (formerly *Easy GIF Creator*
 - **Tools**: Select/Move/Transform, Text (click to place, type in place, double-click to edit), **Pen** (draw freehand lines), Shapes (rectangle, rounded rectangle, circle/ellipse, triangle, star, polygon, heart, arrow, line), **Icon library**, Image upload and Background settings. Shapes can be clicked to add or dragged out.
 - **Icon library** (K): search ~76,000 free icons from 14 sets (Lucide, Tabler, Phosphor, Material, Fluent, Heroicons, Bootstrap, Remix, Carbon, Font Awesome, Simple Icons…), pick a colour, and add them as editable shapes. The icons are served as static files from `public/icons/` and only load when the modal is open.
 - **Pen** (P): draw freehand strokes with adjustable colour, width and smoothing. Each stroke becomes an editable outline shape.
+- **Edit points** (A, Enter or double-click a drawing): Illustrator-style editing of pen drawings, imported SVG paths and icons. Drag anchor points and Bézier handles, add (+) and remove (−) points, switch corner ↔ smooth (Shift+C), and Delete points to open a path.
 - **Line drawing**: animate a shape's outline being drawn: Draw on, Draw off, Draw on & off and Trace, staggered across an icon's parts. Draw start / Draw end are keyframable too.
 - **Canvas**: move, resize (8 handles, Shift keeps the aspect ratio) and rotate (Shift snaps to 15°). It has multi-selection (Shift-click or marquee), **snap-to-centre and edge guides** (Alt turns them off) and path-accurate hit-testing, so you can click *through* the hole of an unfilled ring.
 - **Alignment bar**: left / centre / right / top / middle / bottom. With one layer selected, it aligns to the canvas. With several selected, it aligns to the **largest** one, so text centres inside a circle without moving the circle.
@@ -121,6 +122,8 @@ E2E_DEV=1 npm run test:e2e   # E2E against the dev server, React warnings fail t
 ```
 
 The first E2E run needs a browser: `npx playwright install chromium`.
+
+**SEO before publishing:** set your domain when building so the canonical URL, social-card links, structured data and `sitemap.xml` are filled in: `SITE_URL=https://your-domain.com npm run build` (or put `SITE_URL=https://your-domain.com` in a `.env` file). Without it, `robots.txt` is still written but the absolute-URL tags and the sitemap are left out. The share image is `public/og-image.png` (1200×630).
 
 Hosting on Apache (e.g. Laragon): copy `dist/` to the web root. Its `.htaccess` compresses and caches the icon files and sends the cross-origin isolation headers the AI uses for multi-threading. Other hosts need the same two headers: `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`.
 

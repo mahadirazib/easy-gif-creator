@@ -21,7 +21,7 @@ import { snapRect, type Guide } from '../engine/snapping';
 import { hitsLayer } from '../engine/hitTest';
 import { resolveLayer } from '../engine/keyframes';
 import { layerBoxAt } from '../store/editorStore';
-import type { Layer, TextLayer } from '../types/document';
+import type { Layer, ShapeLayer, TextLayer } from '../types/document';
 import { cx } from './ui';
 import { groupKeepsRatio, modsFor, resizeRect, resizeScaled, scaleLayerToGroup, type ResizeHandle } from '../engine/transform';
 import { TextEditorOverlay } from './TextEditorOverlay';
@@ -29,6 +29,25 @@ import { expandToGroups } from '../engine/groups';
 import { hasMotionPath, pathPoints, samplePath } from '../engine/motionPath';
 import { freehandLayer } from '../engine/freehand';
 import { PenOptions } from './PenOptions';
+import { PathEditBar } from './PathEditBar';
+import {
+  convertNode,
+  fromSubPaths,
+  insertNode,
+  layerSubPaths,
+  moveHandle,
+  moveNodes,
+  nearestSegment,
+  neighbours,
+  nodeAt,
+  pullHandles,
+  removeNodes,
+  toLocal,
+  toWorld,
+  type PathEditMode,
+  type SubPath,
+} from '../engine/pathEdit';
+import { commitPath, pathEditTarget } from '../store/pathEditActions';
 
 type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate';
 
@@ -59,7 +78,13 @@ type DragState =
   /** Dragging a motion-path keyframe dot: `origin` is the layer's x / y at that key. */
   | { kind: 'pathPoint'; start: Point; layerId: string; local: number; origin: Point; started: boolean }
   | { kind: 'draw'; start: Point }
-  | { kind: 'pen'; start: Point; points: Point[] };
+  | { kind: 'pen'; start: Point; points: Point[] }
+  // Point editing: `base` / `placed` / `subs` are the path when the drag started (every move re-applies from them).
+  | { kind: 'nodes'; start: Point; base: ShapeLayer; placed: ShapeLayer; subs: SubPath[]; indices: number[]; started: boolean }
+  | { kind: 'nodeHandle'; start: Point; base: ShapeLayer; placed: ShapeLayer; subs: SubPath[]; index: number; side: 'in' | 'out'; independent: boolean; started: boolean }
+  /** Convert tool: dragging out of an anchor pulls symmetric handles; a plain click toggles corner / smooth. */
+  | { kind: 'pullHandles'; start: Point; base: ShapeLayer; placed: ShapeLayer; subs: SubPath[]; index: number; started: boolean }
+  | { kind: 'nodeMarquee'; start: Point; placed: ShapeLayer; subs: SubPath[]; base: number[] };
 
 export function Stage() {
   const doc = useEditor((s) => s.doc);
@@ -85,6 +110,7 @@ export function Stage() {
   const [drawRect, setDrawRect] = useState<Rect | null>(null);
   const [penPoints, setPenPoints] = useState<Point[] | null>(null);
   const pen = useEditor((s) => s.pen);
+  const pathEdit = useEditor((s) => s.pathEdit);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [dropZone, setDropZone] = useState<'layer' | 'background'>('layer');
@@ -177,6 +203,8 @@ export function Stage() {
     if (state.isPlaying) state.pause();
     const p = toDoc(e.clientX, e.clientY);
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (state.pathEdit && pathEditDown(p, target, e.shiftKey, e.altKey)) return;
 
     if (state.tool === 'text') {
       state.setTool('select');
@@ -288,6 +316,80 @@ export function Stage() {
     dragRef.current = { kind: 'marquee', start: p, additive, base: additive ? state.selectedIds : [] };
   };
 
+  /** Point editing: handles a press on the edited path. False = not for us (e.g. a click on another layer ends editing). */
+  const pathEditDown = (p: Point, target: Element, shift: boolean, alt: boolean): boolean => {
+    const state = useEditor.getState();
+    const t = pathEditTarget();
+    const pe = state.pathEdit;
+    if (!t || !pe) return false;
+    const { raw: base, placed, subs } = t;
+    const mode = pe.mode;
+    const local = toLocal(placed, p);
+    const handleEl = target.closest('[data-node-handle]');
+    const nodeEl = target.closest('[data-node]');
+
+    if (handleEl && mode !== 'remove') {
+      const index = Number(handleEl.getAttribute('data-node-handle'));
+      const side = handleEl.getAttribute('data-side') === 'in' ? 'in' : 'out';
+      dragRef.current = { kind: 'nodeHandle', start: p, base, placed, subs, index, side, independent: alt || mode === 'convert', started: false };
+      return true;
+    }
+    if (nodeEl) {
+      const index = Number(nodeEl.getAttribute('data-node'));
+      if (mode === 'remove') {
+        commitPath(t, removeNodes(subs, [index]));
+        state.selectPathNodes([]);
+        return true;
+      }
+      if (mode === 'convert') {
+        state.selectPathNodes([index]);
+        dragRef.current = { kind: 'pullHandles', start: p, base, placed, subs, index, started: false };
+        return true;
+      }
+      let sel = t.selected;
+      if (shift) {
+        sel = sel.includes(index) ? sel.filter((i) => i !== index) : [...sel, index];
+        state.selectPathNodes(sel);
+        if (!sel.includes(index)) return true;
+      } else if (!sel.includes(index)) {
+        sel = [index];
+        state.selectPathNodes(sel);
+      }
+      dragRef.current = { kind: 'nodes', start: p, base, placed, subs, indices: sel, started: false };
+      return true;
+    }
+    const hit = nearestSegment(subs, local, 6 / (zoom * (placed.scale || 1)));
+    if (hit && (mode === 'add' || mode === 'direct')) {
+      if (mode === 'add') {
+        // Click adds a point without changing the curve; keep dragging to move it (one undo step).
+        const added = insertNode(subs, hit.sub, hit.seg, hit.t);
+        const next = commitPath(t, added.subs);
+        if (!next) return true;
+        state.selectPathNodes([added.index]);
+        const nextPlaced = resolveLayer(next, state.currentTime) as ShapeLayer;
+        dragRef.current = { kind: 'nodes', start: p, base: next, placed: nextPlaced, subs: layerSubPaths(nextPlaced), indices: [added.index], started: true };
+        return true;
+      }
+      // Direct selection on a side: pick both its ends and drag the side.
+      const { next } = neighbours(subs, indexOfSide(subs, hit.sub, hit.seg));
+      const ends = [indexOfSide(subs, hit.sub, hit.seg), next ?? indexOfSide(subs, hit.sub, hit.seg)];
+      const sel = shift ? [...new Set([...t.selected, ...ends])] : ends;
+      state.selectPathNodes(sel);
+      dragRef.current = { kind: 'nodes', start: p, base, placed, subs, indices: sel, started: false };
+      return true;
+    }
+    const other = hitTest(p);
+    if (other && other.id !== base.id) {
+      state.stopPathEdit();
+      return false;
+    }
+    if (mode === 'direct') {
+      if (!shift) state.selectPathNodes([]);
+      dragRef.current = { kind: 'nodeMarquee', start: p, placed, subs, base: shift ? t.selected : [] };
+    }
+    return true;
+  };
+
   const onPointerMove = (e: PointerLike) => {
     const drag = dragRef.current;
     lastPointer.current = { clientX: e.clientX, clientY: e.clientY };
@@ -383,6 +485,55 @@ export function Stage() {
         state.setPathPoint(drag.layerId, drag.local, drag.origin.x + p.x - drag.start.x, drag.origin.y + p.y - drag.start.y, false);
         break;
       }
+      case 'nodes': {
+        if (!drag.started) {
+          if (!moved) return;
+          drag.started = true;
+          state.pushHistory();
+        }
+        const a = toLocal(drag.placed, drag.start);
+        let b = toLocal(drag.placed, p);
+        if (e.shiftKey) {
+          // Constrain to the dominant axis (in the layer's own frame).
+          b = Math.abs(b.x - a.x) > Math.abs(b.y - a.y) ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+        }
+        commitPath({ raw: drag.base, placed: drag.placed }, moveNodes(drag.subs, drag.indices, b.x - a.x, b.y - a.y), false);
+        break;
+      }
+      case 'nodeHandle': {
+        if (!drag.started) {
+          if (!moved) return;
+          drag.started = true;
+          state.pushHistory();
+        }
+        const q = toLocal(drag.placed, p);
+        commitPath({ raw: drag.base, placed: drag.placed }, moveHandle(drag.subs, drag.index, drag.side, q.x, q.y, drag.independent || e.altKey), false);
+        break;
+      }
+      case 'pullHandles': {
+        if (!drag.started) {
+          if (!moved) return;
+          drag.started = true;
+          state.pushHistory();
+        }
+        const q = toLocal(drag.placed, p);
+        commitPath({ raw: drag.base, placed: drag.placed }, pullHandles(drag.subs, drag.index, q.x, q.y), false);
+        break;
+      }
+      case 'nodeMarquee': {
+        const r = normalizeRect(drag.start, p);
+        setMarquee(r);
+        const inside: number[] = [];
+        let k = 0;
+        for (const sp of drag.subs)
+          for (const n of sp.nodes) {
+            const w = toWorld(drag.placed, n);
+            if (w.x >= r.x && w.x <= r.x + r.width && w.y >= r.y && w.y <= r.y + r.height) inside.push(k);
+            k++;
+          }
+        state.selectPathNodes([...drag.base, ...inside]);
+        break;
+      }
       case 'marquee': {
         const r = normalizeRect(drag.start, p);
         setMarquee(r);
@@ -432,6 +583,10 @@ export function Stage() {
     setGuides([]);
     setMarquee(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (drag?.kind === 'pullHandles' && !drag.started) {
+      commitPath({ raw: drag.base, placed: drag.placed }, convertNode(drag.subs, drag.index));
+      return;
+    }
     if (drag?.kind === 'pen') {
       setPenPoints(null);
       const state = useEditor.getState();
@@ -459,6 +614,18 @@ export function Stage() {
   const onDoubleClick = (e: React.MouseEvent) => {
     const p = toDoc(e.clientX, e.clientY);
     const hit = hitTest(p);
+    const state = useEditor.getState();
+    if (state.pathEdit) {
+      // Double-click away from the path ends point editing.
+      if (!hit || hit.id !== state.pathEdit.layerId) state.stopPathEdit();
+      return;
+    }
+    // Double-click a path shape (a pen drawing, an icon part...) to edit its points.
+    // In a group, the first double-click picks the member, as for other layers.
+    if (hit?.type === 'shape' && hit.shape === 'path' && (!hit.groupId || (state.selectedIds.length === 1 && state.selectedIds[0] === hit.id))) {
+      state.startPathEdit(hit.id);
+      return;
+    }
     if (hit?.type === 'text') {
       useEditor.getState().select([hit.id]);
       useEditor.getState().setEditingText(hit.id);
@@ -511,7 +678,9 @@ export function Stage() {
   // Outlines follow keyframed position/scale at the playhead.
   const selected = doc.layers.filter((l) => selectedIds.includes(l.id)).map((l) => layerBoxAt(l, currentTime));
   const single = selected.length === 1 ? selected[0] : null;
-  const showHandles = !!single && !single.locked && !isPlaying && editingTextId !== single.id;
+  const editRaw = pathEdit && !isPlaying ? doc.layers.find((l) => l.id === pathEdit.layerId) : undefined;
+  const editPlaced = editRaw?.type === 'shape' && editRaw.shape === 'path' ? (resolveLayer(editRaw, currentTime) as ShapeLayer) : null;
+  const showHandles = !!single && !single.locked && !isPlaying && editingTextId !== single.id && !editPlaced;
   // Multi-selection: one bounding box with handles scales everything together.
   const unlocked = selected.filter((l) => !l.locked);
   const groupBounds = selected.length > 1 && unlocked.length > 0 && !isPlaying ? unionRects(unlocked.map((l) => layerAABB(l))) : null;
@@ -532,7 +701,8 @@ export function Stage() {
 
   const W = doc.width * zoom;
   const H = doc.height * zoom;
-  const cursor = tool === 'text' ? 'text' : tool === 'shape' || tool === 'pen' ? 'crosshair' : hoverId ? 'move' : 'default';
+  const EDIT_CURSORS: Record<PathEditMode, string> = { direct: 'default', add: 'copy', remove: 'pointer', convert: 'crosshair' };
+  const cursor = editPlaced && pathEdit ? EDIT_CURSORS[pathEdit.mode] : tool === 'text' ? 'text' : tool === 'shape' || tool === 'pen' ? 'crosshair' : hoverId ? 'move' : 'default';
 
   return (
     <div
@@ -577,6 +747,7 @@ export function Stage() {
             ))}
             {motion && <MotionPathOverlay {...motion} zoom={zoom} currentLocal={currentTime - motion.layer.startTime} />}
             {showHandles && single && <Handles layer={single} zoom={zoom} />}
+            {editPlaced && pathEdit && <PathEditOverlay placed={editPlaced} selected={pathEdit.selected} mode={pathEdit.mode} zoom={zoom} />}
             {groupBounds && <GroupHandles bounds={groupBounds} zoom={zoom} />}
             {guides.map((g, i) =>
               g.orientation === 'vertical' ? (
@@ -614,6 +785,7 @@ export function Stage() {
         </div>
       )}
       {tool === 'pen' && <PenOptions />}
+      {pathEdit && tool === 'select' && <PathEditBar />}
       {tool === 'text' && (
         <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded bg-black/70 px-3 py-1 text-[12px] text-white">
           Click on the canvas to add text
@@ -679,6 +851,96 @@ function MotionPathOverlay({ layer, samples, keys, zoom, currentLocal }: { layer
           </circle>
         );
       })}
+    </g>
+  );
+}
+
+function indexOfSide(subs: SubPath[], sub: number, seg: number): number {
+  let k = 0;
+  for (let s = 0; s < sub; s++) k += subs[s].nodes.length;
+  return k + seg;
+}
+
+/** The edited path: its outline, anchor squares and the handles of the selected points and their neighbours. */
+function PathEditOverlay({ placed, selected, mode, zoom }: { placed: ShapeLayer; selected: number[]; mode: PathEditMode; zoom: number }) {
+  const subs = layerSubPaths(placed);
+  const S = (q: Point) => {
+    const w = toWorld(placed, q);
+    return { x: w.x * zoom, y: w.y * zoom };
+  };
+  const d = fromSubPaths(subs)
+    .map((s) => {
+      if (s[0] === 'Z') return 'Z';
+      if (s[0] === 'C') {
+        const a = S({ x: s[1], y: s[2] });
+        const b = S({ x: s[3], y: s[4] });
+        const c = S({ x: s[5], y: s[6] });
+        return `C${a.x} ${a.y} ${b.x} ${b.y} ${c.x} ${c.y}`;
+      }
+      const a = S({ x: s[1], y: s[2] });
+      return `${s[0]}${a.x} ${a.y}`;
+    })
+    .join('');
+  const sel = new Set(selected);
+  // Handles: both of each selected point, plus the facing handle of its neighbours.
+  const handles: { index: number; side: 'in' | 'out' }[] = [];
+  for (const i of sel) {
+    handles.push({ index: i, side: 'in' }, { index: i, side: 'out' });
+    const { prev, next } = neighbours(subs, i);
+    if (prev !== null && !sel.has(prev)) handles.push({ index: prev, side: 'out' });
+    if (next !== null && !sel.has(next)) handles.push({ index: next, side: 'in' });
+  }
+  const anchors: { index: number; p: Point }[] = [];
+  let k = 0;
+  for (const sp of subs) for (const n of sp.nodes) anchors.push({ index: k++, p: S(n) });
+  return (
+    <g data-testid="path-edit" data-mode={mode} data-points={anchors.length}>
+      <path d={d} fill="none" stroke="#0f172a" strokeOpacity={0.5} strokeWidth={3} />
+      <path d={d} fill="none" stroke="#38bdf8" strokeWidth={1.25} />
+      {handles.map(({ index, side }) => {
+        const n = nodeAt(subs, index);
+        if (!n) return null;
+        const hx = side === 'in' ? n.inX : n.outX;
+        const hy = side === 'in' ? n.inY : n.outY;
+        if (Math.hypot(hx - n.x, hy - n.y) < 0.01) return null; // no handle on this side (straight)
+        const a = S(n);
+        const h = S({ x: hx, y: hy });
+        return (
+          <g key={`${index}-${side}`}>
+            <line x1={a.x} y1={a.y} x2={h.x} y2={h.y} stroke="#38bdf8" strokeWidth={1} />
+            <circle
+              data-node-handle={index}
+              data-side={side}
+              data-testid="path-handle"
+              cx={h.x}
+              cy={h.y}
+              r={4}
+              fill="#fff"
+              stroke="#0284c7"
+              strokeWidth={1.5}
+              style={{ pointerEvents: 'all', cursor: 'move' }}
+            >
+              <title>Drag to shape the curve · Alt: move this handle on its own</title>
+            </circle>
+          </g>
+        );
+      })}
+      {anchors.map(({ index, p }) => (
+        <rect
+          key={index}
+          data-node={index}
+          data-testid="path-node"
+          data-selected={sel.has(index) ? 'true' : undefined}
+          x={p.x - 4}
+          y={p.y - 4}
+          width={8}
+          height={8}
+          fill={sel.has(index) ? '#0284c7' : '#fff'}
+          stroke="#0284c7"
+          strokeWidth={1.5}
+          style={{ pointerEvents: 'all', cursor: mode === 'remove' ? 'pointer' : mode === 'convert' ? 'crosshair' : 'move' }}
+        />
+      ))}
     </g>
   );
 }

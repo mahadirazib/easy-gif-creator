@@ -37,6 +37,8 @@ def parse_args():
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--alpha", type=int, default=32)
     p.add_argument("--max-len", type=int, default=1536)
+    p.add_argument("--resume", action="store_true", help="continue from the newest checkpoint in <out>/checkpoints (after a disconnect)")
+    p.add_argument("--save-steps", type=int, default=100, help="save a checkpoint every N steps (a disconnect loses at most this much)")
     p.add_argument("--no-checkpointing", action="store_true", help="faster, but needs far more GPU memory (OOM on a 16 GB T4)")
     p.add_argument("--unsloth", action="store_true", help="use Unsloth's FastLanguageModel if installed")
     p.add_argument("--eval-samples", type=int, default=50, help="greedy-decode this many val examples after training")
@@ -137,8 +139,9 @@ def main():
         warmup_ratio=0.05,
         logging_steps=max(1, steps_per_epoch // 10),
         eval_strategy="epoch",
-        save_strategy="epoch",
-        save_total_limit=1,
+        save_strategy="steps",
+        save_steps=args.save_steps,
+        save_total_limit=2,
         bf16=torch.cuda.is_available() and torch.cuda.is_bf16_supported(),
         # T4 (free Colab) has no bf16: mixed fp16 on top of the fp32 weights.
         fp16=torch.cuda.is_available() and not torch.cuda.is_bf16_supported(),
@@ -155,7 +158,13 @@ def main():
         eval_dataset=ds["val"],
         data_collator=DataCollatorForSeq2Seq(tok, padding=True, label_pad_token_id=-100),
     )
-    trainer.train()
+    ckpt_dir = out / "checkpoints"
+    has_ckpt = ckpt_dir.exists() and any(ckpt_dir.glob("checkpoint-*"))
+    if args.resume and not has_ckpt:
+        print(f"--resume: no checkpoint in {ckpt_dir}, starting from the beginning")
+    # With --resume, training continues from the newest checkpoint (same data, same settings).
+    # If that checkpoint is already at the end (e.g. --epochs 1 after a full first epoch), it goes straight to merging.
+    trainer.train(resume_from_checkpoint=True if args.resume and has_ckpt else None)
     # With several GPUs (torchrun), every process trains; only the first one saves, evaluates and merges.
     if not trainer.is_world_process_zero():
         return

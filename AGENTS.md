@@ -48,6 +48,7 @@ src/engine/                  Pure logic: renderer, animation presets, keyframes,
                              groups, gradients, transforms/resizing, hit-testing, snapping, factory/defaults
 src/lib/                     Browser glue: GIF/video export, MP4/MOV muxer, SVG import, project load/save, files
 scripts/build-icons.mjs      Icon library files (public/icons/) from the @iconify-json/* dev dependencies
+index.html                   SEO: title, meta / Open Graph tags, JSON-LD and crawlable text inside #root (React replaces it)
 src/workers/gif.worker.ts    Off-thread GIF encoding
 src/workers/ai.worker.ts     On-device LLM (Transformers.js), only alive while "Enable AI" is on
 src/ai/                      AI assistant: schema, prompt, context, JSON repair, executor, fallback, aiStore

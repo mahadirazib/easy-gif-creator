@@ -29,10 +29,18 @@
   - A shape without an outline gets one in its fill colour, and **Reveal the fill** fades the fill in with the drawn share.
 - Line drawing doesn't use the layer's preset slot, so a shape can draw itself and wiggle.
 
-## Pen tool: `engine/freehand.ts`
+## Pen tool: `engine/freehand.ts`, point editing: `engine/pathEdit.ts`
 - **P** or the pencil button. Drag on the canvas to draw; each stroke becomes its own `path` shape with only an outline (one undo step). The pen stays active until Esc or **Done**.
 - The options bar sets colour, width and **Smoothing**: samples closer than 0.75 px are dropped, RDP thins the rest (0.3 px to 4 px tolerance), and a Catmull-Rom spline (as cubic Béziers) joins them. 0% keeps straight segments.
 - The layer box is the curve's exact bounds plus half the stroke on each side, so the drawing doesn't shift when it becomes a layer.
+- **Point editing** (Illustrator-style) works on any `path` shape: pen drawings, imported SVG parts and icon parts. Start it with **Edit points** (pen bar or Properties), **A**, **Enter** or a double-click (a grouped part needs two: the first picks it). The bar above the canvas has four modes:
+  - **Select (A)**: click / Shift-click / box-select points, drag points or a whole side, drag Bézier handles. On a smooth point both handles turn together; **Alt** moves one handle alone (a corner). Arrows nudge (Shift ×10), Ctrl+A selects all.
+  - **Add (+)**: click a side to insert a point (de Casteljau split, so the curve keeps its shape); keep dragging to move it.
+  - **Remove (−)**: click a point to remove it; its neighbours join directly.
+  - **Convert (Shift+C)**: click toggles corner ↔ smooth; dragging from a point pulls out symmetric handles.
+  - **Delete** removes the selected points *and the sides touching them*, so the path opens or splits there. When nothing is left, the layer is removed.
+  - Enter / Done finishes. Esc steps back: mode → point selection → leave editing.
+- How it works: the path is turned into sub-paths of anchors with in / out handles in layer-local pixels (`layerSubPaths`), edited, and written back by `applySubPaths`. That refits the box around the new outline and moves it so untouched points stay exactly where they were, even on rotated or scaled layers. Keyframed X / Y tracks are shifted with the box instead of gaining a keyframe. Each drag or click is one undo step.
 
 ## Icon library: `lib/icons.ts`, `scripts/build-icons.mjs`
 - **K** or the smiley button opens the modal. Search across ~76,000 free icons in 14 sets (Lucide, Tabler, Phosphor, Material Design Icons, Material Symbols, Fluent, Heroicons, Bootstrap, Remix, Carbon, Font Awesome 6 Solid / Regular / Brands, Simple Icons), filter by set, pick a colour, click to add.

@@ -4,7 +4,7 @@ import { DEG } from './geometry';
 import { getImage } from './imageCache';
 import { fadeFactor, resolveLayer } from './keyframes';
 import { fillStyleFor } from './gradient';
-import { traceShape } from './shapes';
+import { shapeInset, traceShape } from './shapes';
 import { fillReveal, flattenShape, isTrimmed, traceTrimmed } from './strokeDraw';
 import { fontString, textLines, textPadding } from './text';
 
@@ -196,7 +196,7 @@ export function drawLayer(ctx: Ctx, layer: Layer, anim: AnimationState, resolve:
 function drawShape(ctx: Ctx, layer: ShapeLayer): void {
   const isLine = layer.shape === 'line';
   const stroke = isLine || (layer.strokeEnabled && layer.strokeWidth > 0);
-  const inset = stroke && !isLine ? layer.strokeWidth / 2 : 0;
+  const inset = shapeInset(layer);
   ctx.beginPath();
   traceShape(ctx as CanvasRenderingContext2D, layer, layer.width, layer.height, inset);
   const reveal = fillReveal(layer);

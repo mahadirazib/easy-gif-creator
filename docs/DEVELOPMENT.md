@@ -10,6 +10,7 @@
 | --- | --- |
 | `npm run dev` | Vite dev server on http://localhost:5173 (builds the icon library first if needed) |
 | `npm run build` | `tsc --noEmit` + production build into `dist/` (builds the icon library first if needed) |
+| `SITE_URL=https://… npm run build` | Production build with the domain filled into the SEO tags (canonical, Open Graph, JSON-LD) plus `sitemap.xml`; see `seo()` in `vite.config.ts` |
 | `npm run icons` | Rebuild `public/icons/` from the `@iconify-json/*` packages (~50 s; normally skipped while the package versions are unchanged) |
 | `npm run preview` | Serve `dist/` |
 | `npm run typecheck` | Type-check only |

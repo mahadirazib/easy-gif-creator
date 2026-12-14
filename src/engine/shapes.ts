@@ -17,6 +17,11 @@ export const SHAPE_LABELS: Record<ShapeKind, string> = {
 /** Shapes offered by the toolbar ('path' only comes from SVG import). */
 export const SHAPE_ORDER: ShapeKind[] = ['rect', 'roundRect', 'circle', 'triangle', 'star', 'polygon', 'heart', 'arrow', 'line'];
 
+/** How far the outline is drawn inside the box: half the stroke, so strokes stay within the layer bounds (lines use the full box). */
+export function shapeInset(layer: Pick<ShapeLayer, 'shape' | 'strokeEnabled' | 'strokeWidth'>): number {
+  return layer.shape !== 'line' && layer.strokeEnabled && layer.strokeWidth > 0 ? layer.strokeWidth / 2 : 0;
+}
+
 type PathTarget = Pick<CanvasRenderingContext2D, 'moveTo' | 'lineTo' | 'closePath' | 'ellipse' | 'arcTo' | 'bezierCurveTo' | 'rect'>;
 
 /**

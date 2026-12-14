@@ -4,6 +4,7 @@ import { saveProject } from '../store/actions';
 import { cloneLayer, newId, remapMasks } from '../engine/factory';
 import type { Layer, LayerGroup } from '../types/document';
 import { normalizeGroups } from '../engine/groups';
+import { deleteSelectedPoints, editSelectedPath, nudgePoints, selectAllPoints } from '../store/pathEditActions';
 
 type FocusKind = 'text' | 'control' | 'button' | 'none';
 
@@ -55,6 +56,8 @@ export function useKeyboardShortcuts(): void {
       // A focused button would also "click" on Space/Enter — Space is ours (play/pause).
       if (kind === 'button' && key === 'Enter') return;
 
+      if (s.pathEdit && handlePathEditKey(e, mod, key, lower)) return;
+
       if (mod) {
         handleMod(e, lower, key);
         return;
@@ -102,6 +105,10 @@ export function useKeyboardShortcuts(): void {
           } else if (s.selectedIds.length) {
             s.removeLayers(s.selectedIds);
           }
+          break;
+        case 'Enter':
+          // Enter on a selected path shape (e.g. a pen drawing) edits its points.
+          if (editSelectedPath()) e.preventDefault();
           break;
         case 'Escape':
           s.closeContextMenu();
@@ -152,6 +159,10 @@ export function useKeyboardShortcuts(): void {
             case 'p':
               s.setTool('pen');
               break;
+            case 'a':
+              // Direct selection: edit the points of the selected path.
+              if (!editSelectedPath() && s.selectedIds.length === 1) s.toast('Only pen drawings and imported paths / icons have editable points.', 'info');
+              break;
             case '?':
               s.openDialog('shortcuts');
               break;
@@ -172,6 +183,64 @@ export function useKeyboardShortcuts(): void {
       window.removeEventListener('keyup', onKeyUp);
     };
   }, []);
+}
+
+/** Keys while editing points (Illustrator-style). True = handled. */
+function handlePathEditKey(e: KeyboardEvent, mod: boolean, key: string, lower: string): boolean {
+  const s = useEditor.getState();
+  const pe = s.pathEdit;
+  if (!pe) return false;
+  if (mod) {
+    if (lower !== 'a') return false;
+    e.preventDefault();
+    selectAllPoints();
+    return true;
+  }
+  if (e.altKey) return false;
+  switch (key) {
+    case 'Delete':
+    case 'Backspace':
+      // Deletes points, never the whole layer by accident.
+      e.preventDefault();
+      deleteSelectedPoints();
+      return true;
+    case 'Escape':
+      // Step back: tool → selection → leave editing.
+      if (pe.mode !== 'direct') s.setPathEditMode('direct');
+      else if (pe.selected.length) s.selectPathNodes([]);
+      else s.stopPathEdit();
+      return true;
+    case 'Enter':
+      e.preventDefault();
+      s.stopPathEdit();
+      return true;
+    case '+':
+    case '=':
+      s.setPathEditMode('add');
+      return true;
+    case '-':
+    case '_':
+      s.setPathEditMode('remove');
+      return true;
+    case 'ArrowLeft':
+    case 'ArrowRight':
+    case 'ArrowUp':
+    case 'ArrowDown': {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      nudgePoints(key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0, key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0);
+      return true;
+    }
+  }
+  if (lower === 'c' && e.shiftKey) {
+    s.setPathEditMode('convert');
+    return true;
+  }
+  if (lower === 'a') {
+    s.setPathEditMode('direct');
+    return true;
+  }
+  return false;
 }
 
 function handleMod(e: KeyboardEvent, lower: string, key: string) {

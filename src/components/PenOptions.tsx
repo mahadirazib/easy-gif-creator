@@ -1,9 +1,17 @@
+import { PenTool } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
+import { editSelectedPath } from '../store/pathEditActions';
 import { Button, ColorField, NumberField, SliderField } from './ui';
 
 /** Floating bar above the canvas while the pen tool is active. */
 export function PenOptions() {
   const pen = useEditor((s) => s.pen);
+  // The stroke just drawn is selected, so its points can be edited straight away.
+  const canEdit = useEditor((s) => {
+    if (s.selectedIds.length !== 1) return false;
+    const l = s.doc.layers.find((x) => x.id === s.selectedIds[0]);
+    return l?.type === 'shape' && l.shape === 'path' && !l.locked;
+  });
   const { setPen, setTool } = useEditor.getState();
   return (
     <div
@@ -22,6 +30,10 @@ export function PenOptions() {
         <SliderField label="Smoothing" value={Math.round(pen.smoothing * 100)} min={0} max={100} step={5} format={(v) => `${v}%`} onChange={(v) => setPen({ smoothing: v / 100 })} testId="pen-smoothing" />
       </div>
       <div className="pb-0.5 text-[11px] text-gray-400">Drag on the canvas to draw · Esc to stop</div>
+      <Button size="sm" disabled={!canEdit} onClick={() => editSelectedPath()} title="Move, add, remove and convert the points of the selected drawing (A)" data-testid="pen-edit-points">
+        <PenTool size={14} />
+        Edit points
+      </Button>
       <Button size="sm" variant="primary" onClick={() => setTool('select')} data-testid="pen-done">
         Done
       </Button>

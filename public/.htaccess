@@ -14,11 +14,13 @@
   AddType application/wasm .wasm
   AddType text/javascript .js .mjs
   AddType image/svg+xml .svg
+  AddType application/manifest+json .webmanifest
+  AddType application/xml .xml
 </IfModule>
 
 # Icon name lists and chunks (public/icons) are plain JSON: compress them.
 <IfModule mod_deflate.c>
-  AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json image/svg+xml application/wasm
+  AddOutputFilterByType DEFLATE text/html text/css text/plain text/javascript application/javascript application/json application/manifest+json application/xml image/svg+xml application/wasm
 </IfModule>
 
 <IfModule mod_expires.c>
@@ -31,8 +33,25 @@
   <FilesMatch "\.json$">
     ExpiresDefault "access plus 7 days"
   </FilesMatch>
-  # Always fetch the newest page.
+  # Share image, touch icon, favicon.
+  <FilesMatch "\.(png|svg|webmanifest)$">
+    ExpiresDefault "access plus 30 days"
+  </FilesMatch>
+  # Always fetch the newest page (and robots.txt / sitemap.xml for search engines).
+  <FilesMatch "\.(txt|xml)$">
+    ExpiresDefault "access plus 1 day"
+  </FilesMatch>
   <FilesMatch "\.html$">
     ExpiresDefault "access plus 0 seconds"
   </FilesMatch>
 </IfModule>
+
+# SEO: one canonical address. Uncomment once the site runs on HTTPS, so http:// and
+# www. variants redirect permanently (search engines then index a single URL).
+# <IfModule mod_rewrite.c>
+#   RewriteEngine On
+#   RewriteCond %{HTTPS} off [OR]
+#   RewriteCond %{HTTP_HOST} ^www\. [NC]
+#   RewriteCond %{HTTP_HOST} ^(?:www\.)?(.+)$ [NC]
+#   RewriteRule ^ https://%1%{REQUEST_URI} [L,R=301]
+# </IfModule>

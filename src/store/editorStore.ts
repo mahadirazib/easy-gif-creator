@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { DEFAULT_PEN, type PenSettings } from '../engine/freehand';
+import type { PathEditMode } from '../engine/pathEdit';
 import type { AnimationSettings, Background, GifDocument, Keyframe, KeyProp, Layer, LayerGroup, ShapeKind, TextLayer } from '../types/document';
 import { cloneLayer, remapMasks, createDocument, MAX_DURATION, MIN_DURATION, refitText } from '../engine/factory';
 import { layerAABB, scaledBox, type Rect } from '../engine/geometry';
@@ -60,6 +61,13 @@ interface HistoryState {
   lastTime: number;
 }
 
+/** Point editing of one 'path' shape (see engine/pathEdit.ts). `selected` are flat node indices. */
+export interface PathEditState {
+  layerId: string;
+  mode: PathEditMode;
+  selected: number[];
+}
+
 export interface EditorState {
   doc: GifDocument;
   selectedIds: string[];
@@ -67,6 +75,8 @@ export interface EditorState {
   shapeKind: ShapeKind;
   /** Pen tool colour, width and smoothing (kept for the session). */
   pen: PenSettings;
+  /** Editing the points of a path shape, or null. */
+  pathEdit: PathEditState | null;
   zoom: number;
   /** Increments to ask the workspace to re-fit the canvas. */
   fitRequest: number;
@@ -105,6 +115,8 @@ export interface EditorState {
   addLayers: (layers: Layer[], groupName?: string) => void;
   updateLayer: (id: string, patch: Partial<Layer>, historyKey?: string | false) => void;
   updateLayers: (patches: Record<string, Partial<Layer>>, historyKey?: string | false) => void;
+  /** Swaps in a whole new version of a layer (no auto-keyframing). */
+  replaceLayer: (id: string, layer: Layer, historyKey?: string | false) => void;
   updateAnimation: (id: string, patch: Partial<AnimationSettings>, historyKey?: string) => void;
   removeLayers: (ids: string[]) => void;
   duplicateLayers: (ids: string[]) => void;
@@ -152,6 +164,11 @@ export interface EditorState {
   selectAll: () => void;
   setTool: (tool: Tool, shapeKind?: ShapeKind) => void;
   setPen: (patch: Partial<PenSettings>) => void;
+  /** Starts point editing on a path shape (selects it). Returns false for other layers. */
+  startPathEdit: (id: string) => boolean;
+  stopPathEdit: () => void;
+  setPathEditMode: (mode: PathEditMode) => void;
+  selectPathNodes: (indices: number[]) => void;
   setEditingText: (id: string | null) => void;
 
   // view
@@ -235,6 +252,7 @@ export const useEditor = create<EditorState>()((set, get) => {
     tool: 'select',
     shapeKind: 'circle',
     pen: DEFAULT_PEN,
+    pathEdit: null,
     zoom: 1,
     fitRequest: 0,
     currentTime: 0,
@@ -298,6 +316,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         editingTextId: null,
         contextMenu: null,
         selectedKeyframe: null,
+        pathEdit: null,
         dirty: false,
         fitRequest: get().fitRequest + 1,
       });
@@ -313,6 +332,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         editingTextId: null,
         contextMenu: null,
         selectedKeyframe: null,
+        pathEdit: null,
         dirty: false,
         fitRequest: get().fitRequest + 1,
       });
@@ -373,6 +393,9 @@ export const useEditor = create<EditorState>()((set, get) => {
       const t = get().currentTime;
       mutate((d) => mapLayers(d, (l) => (patches[l.id] ? patchLayer(l, patches[l.id], t, d.fps) : l)), historyKey === undefined ? undefined : historyKey);
     },
+    replaceLayer: (id, layer, historyKey) => {
+      mutate((d) => mapLayers(d, (l) => (l.id === id ? layer : l)), historyKey === undefined ? `replace:${id}` : historyKey);
+    },
     updateAnimation: (id, patch, historyKey) => {
       mutate(
         (d) => mapLayers(d, (l) => (l.id === id ? { ...l, animation: { ...l.animation, ...patch } } : l)),
@@ -393,6 +416,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         selectedIds: s.selectedIds.filter((id) => !removable.has(id)),
         editingTextId: s.editingTextId && removable.has(s.editingTextId) ? null : s.editingTextId,
         selectedKeyframe: s.selectedKeyframe && removable.has(s.selectedKeyframe.layerId) ? null : s.selectedKeyframe,
+        pathEdit: s.pathEdit && removable.has(s.pathEdit.layerId) ? null : s.pathEdit,
       }));
     },
     duplicateLayers: (ids) => {
@@ -585,11 +609,27 @@ export const useEditor = create<EditorState>()((set, get) => {
     },
 
     // ---- selection & tools -----------------------------------------------------
-    select: (ids) => set((s) => ({ selectedIds: ids, contextMenu: null, selectedKeyframe: s.selectedKeyframe && ids.includes(s.selectedKeyframe.layerId) ? s.selectedKeyframe : null })),
+    select: (ids) =>
+      set((s) => ({
+        selectedIds: ids,
+        contextMenu: null,
+        selectedKeyframe: s.selectedKeyframe && ids.includes(s.selectedKeyframe.layerId) ? s.selectedKeyframe : null,
+        // Selecting anything else ends point editing.
+        pathEdit: s.pathEdit && ids.length === 1 && ids[0] === s.pathEdit.layerId ? s.pathEdit : null,
+      })),
     toggleSelect: (id) =>
       set((s) => ({ selectedIds: s.selectedIds.includes(id) ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id] })),
     selectAll: () => set((s) => ({ selectedIds: s.doc.layers.filter((l) => l.visible && !l.locked).map((l) => l.id) })),
-    setTool: (tool, shapeKind) => set((s) => ({ tool, shapeKind: shapeKind ?? s.shapeKind, editingTextId: null })),
+    setTool: (tool, shapeKind) => set((s) => ({ tool, shapeKind: shapeKind ?? s.shapeKind, editingTextId: null, pathEdit: tool === 'select' ? s.pathEdit : null })),
+    startPathEdit: (id) => {
+      const layer = get().doc.layers.find((l) => l.id === id);
+      if (!layer || layer.type !== 'shape' || layer.shape !== 'path' || !layer.pathData || layer.locked) return false;
+      set({ tool: 'select', selectedIds: [id], editingTextId: null, contextMenu: null, isPlaying: false, pathEdit: { layerId: id, mode: 'direct', selected: [] } });
+      return true;
+    },
+    stopPathEdit: () => set({ pathEdit: null }),
+    setPathEditMode: (mode) => set((s) => (s.pathEdit ? { pathEdit: { ...s.pathEdit, mode } } : {})),
+    selectPathNodes: (indices) => set((s) => (s.pathEdit ? { pathEdit: { ...s.pathEdit, selected: [...new Set(indices)].sort((a, b) => a - b) } } : {})),
     setPen: (patch) => set((s) => ({ pen: { ...s.pen, ...patch } })),
     setEditingText: (id) => set({ editingTextId: id }),
 
