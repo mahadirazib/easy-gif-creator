@@ -13,6 +13,16 @@ ai-training/
   requirements.txt       Python deps for training and export
 ```
 
+## Quickest route: Google Colab (free GPU)
+
+1. `npm run ai:colab` builds `ai-training/ai-training-colab.zip` (fresh data + scripts + `colab_train.ipynb`).
+2. In Colab: **File → Upload notebook** → `ai-training/colab_train.ipynb`, **Runtime → Change runtime type → T4 GPU**, **Run all**, and upload the zip when asked.
+3. Unzip the downloaded `easy-motion-lora.zip` into `public/models/`, then in the app: AI panel → Model → Custom → `/models/easy-motion-lora`.
+
+**Kaggle** (2× T4, runs in the background, usually faster): `npm run ai:kaggle` builds `ai-training/ai-training-kaggle.zip`; upload it as a private Dataset, import `ai-training/kaggle_train.ipynb` as a notebook, set Accelerator → GPU T4 x2 and Internet → On, add the dataset as input, then **Save Version → Save & Run All**. The model is `easy-motion-lora.zip` in the version's Output tab.
+
+Run the scripts as files (`!python train_lora.py ...`). If you paste them into a cell instead, they ignore Jupyter's extra arguments.
+
 ## 1. Generate data (Node, uses the project's dev dependencies)
 
 ```bash

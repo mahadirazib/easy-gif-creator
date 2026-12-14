@@ -59,3 +59,6 @@ __pycache__/
 public/models/
 # Icon library chunks, generated from @iconify-json/* by scripts/build-icons.mjs (npm run icons)
 public/icons/
+
+# Cloud GPU upload bundles (npm run ai:kaggle / ai:colab)
+ai-training/ai-training-*.zip

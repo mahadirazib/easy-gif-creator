@@ -31,7 +31,7 @@ def main():
     p.add_argument("--dest", default="public/models/easy-motion-lora")
     p.add_argument("--skip-fp16", action="store_true", help="don't build model_q4f16.onnx")
     p.add_argument("--keep-fp32", action="store_true", help="keep onnx/model.onnx (large) in dest")
-    args = p.parse_args()
+    args = p.parse_known_args()[0]  # tolerate Jupyter's extra arguments
 
     dest = Path(args.dest)
     onnx_dir = dest / "onnx"

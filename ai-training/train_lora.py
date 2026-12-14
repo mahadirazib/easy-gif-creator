@@ -37,9 +37,11 @@ def parse_args():
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--alpha", type=int, default=32)
     p.add_argument("--max-len", type=int, default=1536)
+    p.add_argument("--no-checkpointing", action="store_true", help="faster, but needs far more GPU memory (OOM on a 16 GB T4)")
     p.add_argument("--unsloth", action="store_true", help="use Unsloth's FastLanguageModel if installed")
     p.add_argument("--eval-samples", type=int, default=50, help="greedy-decode this many val examples after training")
-    return p.parse_args()
+    # parse_known_args: ignore the extra arguments Jupyter / Colab pass when the code runs in a cell.
+    return p.parse_known_args()[0]
 
 
 def load_model(args):
@@ -66,6 +68,9 @@ def load_model(args):
         task_type="CAUSAL_LM",
     )
     model = get_peft_model(model, cfg)
+    if not args.no_checkpointing:
+        # Recompute activations in the backward pass instead of keeping them: ~1/4 the memory, ~30% slower.
+        model.enable_input_require_grads()
     model.print_trainable_parameters()
     return model, tok
 
@@ -94,7 +99,8 @@ def quick_eval(model, tok, val_path: Path, n: int):
     ok_json = exact = 0
     for r in rows:
         msgs = r["messages"]
-        ids = tok.apply_chat_template(msgs[:-1], add_generation_prompt=True, return_tensors="pt").to(model.device)
+        enc = tok.apply_chat_template(msgs[:-1], add_generation_prompt=True, return_tensors="pt", return_dict=True)
+        ids = enc["input_ids"].to(model.device)
         with torch.no_grad():
             out = model.generate(ids, max_new_tokens=400, do_sample=False)
         text = tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True)
@@ -134,7 +140,13 @@ def main():
         save_strategy="epoch",
         save_total_limit=1,
         bf16=torch.cuda.is_available() and torch.cuda.is_bf16_supported(),
+        # T4 (free Colab) has no bf16: mixed fp16 on top of the fp32 weights.
+        fp16=torch.cuda.is_available() and not torch.cuda.is_bf16_supported(),
         report_to=[],
+        gradient_checkpointing=not args.no_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
+        group_by_length=True,
+        ddp_find_unused_parameters=False,  # multi-GPU (torchrun): LoRA has no unused parameters  # batches of similar length waste less padding
     )
     trainer = Trainer(
         model=model,
@@ -144,6 +156,9 @@ def main():
         data_collator=DataCollatorForSeq2Seq(tok, padding=True, label_pad_token_id=-100),
     )
     trainer.train()
+    # With several GPUs (torchrun), every process trains; only the first one saves, evaluates and merges.
+    if not trainer.is_world_process_zero():
+        return
 
     model.save_pretrained(out / "adapter")
     tok.save_pretrained(out / "adapter")
